@@ -22,6 +22,18 @@ Rule for patches: never add a numbered database migration. T3 Code adds its own,
 collision makes the database refuse to start in one of the two apps. Store extra state in
 settings or in a separate file.
 
+## Branding
+
+`scripts/apply.sh` ends with `scripts/rebrand.sh`, which changes the checkout without committing:
+
+- copies the F3 icons from `branding/overlay` over T3's icons (app icon, favicons, web icons);
+- turns the T of the T3 mark into an F (sidebar wordmark and icon sources);
+- renames "T3 Code" to "F3 Code" in the text of the web app and the desktop windows. Lines that
+  already say F3 Code, data folder names and the `t3` command marker stay as they are.
+
+`branding/make-icons.sh` renders the icons from `branding/mark-paths.env` (needs `rsvg-convert` and
+ImageMagick). Set `F3_SKIP_REBRAND=1` to apply only the patches, for example to change one.
+
 ## Scripts
 
 - `scripts/apply.sh [tag]` checks out a T3 Code release in `work/t3code` and applies the patches.

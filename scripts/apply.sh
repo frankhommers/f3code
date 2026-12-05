@@ -36,3 +36,8 @@ while IFS= read -r patch || [ -n "$patch" ]; do
   fi
   echo "applied: $patch"
 done <"$ROOT/patches/series"
+
+# Icons, mark and name: uncommitted on top of the patches. F3_SKIP_REBRAND=1 leaves the tree as the patches made it.
+if [ "${F3_SKIP_REBRAND:-0}" != 1 ]; then
+  "$ROOT/scripts/rebrand.sh" "$WORK"
+fi
