@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 12:11:36 +0100
+Subject: [PATCH 4/4] feat(desktop): brand the app as F3 Code
+
+The app is called F3 Code with its own bundle id (nl.hommers.f3code),
+so macOS keeps it apart from T3 Code. It keeps T3's data folders
+(~/.t3 and t3code-v2), so it shares the database and the single-instance
+lock with T3 Code and the two never run at once.
+---
+ apps/desktop/package.json                            | 2 +-
+ apps/desktop/src/app/DesktopAppIdentity.test.ts      | 4 ++--
+ apps/desktop/src/app/DesktopEnvironment.ts           | 4 ++--
+ apps/desktop/src/app/DesktopPreReadyPlatform.test.ts | 2 +-
+ scripts/build-desktop-artifact.test.ts               | 4 ++--
+ scripts/build-desktop-artifact.ts                    | 6 ++----
+ 6 files changed, 10 insertions(+), 12 deletions(-)
+
+diff --git a/apps/desktop/package.json b/apps/desktop/package.json
+index 97f4931a..9cb1df56 100644
+--- a/apps/desktop/package.json
++++ b/apps/desktop/package.json
+@@ -44,5 +44,5 @@
+     "tailwindcss": "^4.0.0",
+     "vite-plus": "catalog:"
+   },
+-  "productName": "T3 Code (Beta)"
++  "productName": "F3 Code"
+ }
+diff --git a/apps/desktop/src/app/DesktopAppIdentity.test.ts b/apps/desktop/src/app/DesktopAppIdentity.test.ts
+index 74d134c0..c5eaeefc 100644
+--- a/apps/desktop/src/app/DesktopAppIdentity.test.ts
++++ b/apps/desktop/src/app/DesktopAppIdentity.test.ts
+@@ -200,9 +200,9 @@ describe("DesktopAppIdentity", () => {
+ 
+         const runtimeName = calls.setName[0];
+         assert.isDefined(runtimeName);
+-        assert.equal(runtimeName, `T3 Code ${stage}`);
++        assert.equal(runtimeName, `F3 Code ${stage}`);
+         assert.match(runtimeName.replaceAll(" ", ""), /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/);
+-        assert.equal(calls.setAboutPanelOptions[0]?.applicationName, `T3 Code (${stage})`);
++        assert.equal(calls.setAboutPanelOptions[0]?.applicationName, stage === "Dev" ? `F3 Code (${stage})` : "F3 Code");
+       }),
+       { calls, environment },
+     );
+diff --git a/apps/desktop/src/app/DesktopEnvironment.ts b/apps/desktop/src/app/DesktopEnvironment.ts
+index d012b5af..daba8a10 100644
+--- a/apps/desktop/src/app/DesktopEnvironment.ts
++++ b/apps/desktop/src/app/DesktopEnvironment.ts
+@@ -86,7 +86,7 @@ export class DesktopEnvironment extends Context.Service<
+   }
+ >()("@t3tools/desktop/app/DesktopEnvironment") {}
+ 
+-const APP_BASE_NAME = "T3 Code";
++const APP_BASE_NAME = "F3 Code";
+ 
+ function resolveDesktopAppStageLabel(input: {
+   readonly isDevelopment: boolean;
+@@ -107,7 +107,7 @@ export function resolveDesktopAppBranding(input: {
+   return {
+     baseName: APP_BASE_NAME,
+     stageLabel,
+-    displayName: `${APP_BASE_NAME} (${stageLabel})`,
++    displayName: input.isDevelopment ? `${APP_BASE_NAME} (${stageLabel})` : APP_BASE_NAME,
+   };
+ }
+ 
+diff --git a/apps/desktop/src/app/DesktopPreReadyPlatform.test.ts b/apps/desktop/src/app/DesktopPreReadyPlatform.test.ts
+index 1bfe5a61..338d662a 100644
+--- a/apps/desktop/src/app/DesktopPreReadyPlatform.test.ts
++++ b/apps/desktop/src/app/DesktopPreReadyPlatform.test.ts
+@@ -174,7 +174,7 @@ describe("DesktopPreReadyPlatform", () => {
+         assert.equal(identity.desktopName, "com.t3tools.T3Code.desktop");
+         assert.include(identity.desktopEntry ?? "", "Exec=/xdg/com.t3tools.T3Code/open-url %U");
+         assert.include(identity.handler ?? "", "app='/Applications/current.AppImage'");
+-        assert.include(identity.desktopEntry ?? "", "Name=T3 Code (Beta)");
++        assert.include(identity.desktopEntry ?? "", "Name=F3 Code");
+         assert.include(identity.desktopEntry ?? "", "MimeType=x-scheme-handler/t3code;");
+         assert.include(
+           identity.desktopEntry ?? "",
+diff --git a/scripts/build-desktop-artifact.test.ts b/scripts/build-desktop-artifact.test.ts
+index a5fd8054..5316703f 100644
+--- a/scripts/build-desktop-artifact.test.ts
++++ b/scripts/build-desktop-artifact.test.ts
+@@ -1626,7 +1626,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+     });
+ 
+     assert.deepStrictEqual(configuration, {
+-      appId: "com.t3tools.t3code",
++      appId: "nl.hommers.f3code",
+       teamId: "ABC1234567",
+       rpDomains: ["example.clerk.accounts.dev"],
+       provisioningProfilePath: "/tmp/t3code.provisionprofile",
+@@ -1649,7 +1649,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+       "clerk.example.com",
+       "example.clerk.accounts.dev",
+     ]);
+-    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
++    assert.include(entitlements, "<string>ABC1234567.nl.hommers.f3code</string>");
+     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
+     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
+     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
+diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
+index 862a30ee..ad953e37 100644
+--- a/scripts/build-desktop-artifact.ts
++++ b/scripts/build-desktop-artifact.ts
+@@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
+ import { ChildProcess, ChildProcessSpawner } from "effect/process";
+ 
+ const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
+-const DESKTOP_APP_ID = "com.t3tools.t3code";
++const DESKTOP_APP_ID = "nl.hommers.f3code";
+ const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
+ 
+ const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
+@@ -2797,9 +2797,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+ }
+ 
+ export function resolveDesktopProductName(version: string): string {
+-  return resolveDesktopUpdateChannel(version) === "nightly"
+-    ? "T3 Code (Nightly)"
+-    : (desktopPackageJson.productName ?? "T3 Code");
++  return desktopPackageJson.productName ?? "F3 Code";
+ }
+ 
+ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (

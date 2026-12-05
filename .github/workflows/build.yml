@@ -1,0 +1,101 @@
+name: Build F3 Code
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: T3 Code release tag (empty = newest nightly)
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths: ["patches/**", "scripts/**", ".github/workflows/build.yml"]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick the T3 Code release
+        id: tag
+        run: |
+          tag="${{ inputs.tag }}"
+          [ -n "$tag" ] || tag="$(scripts/latest-tag.sh)"
+          release="f3-${tag#v}-$(git rev-parse --short HEAD)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          if gh release view "$release" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "$release already exists"
+          fi
+
+      - name: Apply patches
+        id: apply
+        if: steps.tag.outputs.skip != 'true'
+        run: |
+          set -o pipefail
+          scripts/apply.sh "${{ steps.tag.outputs.tag }}" 2>&1 | tee apply.log
+
+      - name: Report a patch that no longer applies
+        if: failure() && steps.apply.outcome == 'failure'
+        run: |
+          title="Patch does not apply to ${{ steps.tag.outputs.tag }}"
+          if ! gh issue list --state open --search "$title in:title" --json number --jq '.[0].number' | grep -q .; then
+            gh issue create --title "$title" --body "$(printf '```\n%s\n```\n' "$(tail -20 apply.log)")"
+          fi
+
+      - uses: voidzero-dev/setup-vp@v1
+        if: steps.tag.outputs.skip != 'true'
+        with:
+          node-version-file: work/t3code/package.json
+          cache: false
+          run-install: false
+
+      - name: Install and test the patched files
+        if: steps.tag.outputs.skip != 'true'
+        working-directory: work/t3code
+        run: |
+          vp install
+          vp test run packages/contracts/src/settings.test.ts \
+            apps/server/src/guest/GuestShareService.test.ts \
+            apps/server/src/telemetry \
+            apps/desktop/src/app/DesktopAppIdentity.test.ts
+
+      - name: Build F3 Code.app
+        if: steps.tag.outputs.skip != 'true'
+        working-directory: work/t3code
+        run: |
+          version="$(echo "${TAG#v}" | sed -E 's/-nightly\./-preview./')"
+          node scripts/build-desktop-artifact.ts --platform mac --target dir --arch arm64 \
+            --build-version "$version" --output-dir "$GITHUB_WORKSPACE/work/out"
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+
+      - name: Check for telemetry, sign and zip
+        if: steps.tag.outputs.skip != 'true'
+        run: |
+          app="$(find work/out -maxdepth 3 -name 'F3 Code.app' -type d | head -1)"
+          scripts/check-no-telemetry.sh "$app"
+          codesign --force --deep --sign - "$app"
+          ditto -c -k --keepParent "$app" "F3-Code-arm64.zip"
+
+      - name: Publish the release
+        if: steps.tag.outputs.skip != 'true'
+        run: |
+          gh release create "${{ steps.tag.outputs.release }}" F3-Code-arm64.zip \
+            --title "F3 Code (T3 Code ${{ steps.tag.outputs.tag }})" \
+            --notes "T3 Code ${{ steps.tag.outputs.tag }} with: $(grep -v '^#' patches/series | tr '\n' ' ')"

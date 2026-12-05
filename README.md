@@ -1,0 +1,48 @@
+# F3 Code
+
+T3 Code with a few patches on top, rebuilt for every new T3 Code release.
+
+F3 Code uses T3 Code's own data (`~/.t3` and the `t3code-v2` app folder), so you can switch
+between T3 Code and F3 Code. They share a single-instance lock, so only one of them runs at a time.
+
+## Patches
+
+One patch per topic, applied in the order of [`patches/series`](patches/series). Remove a line
+there to leave a patch out.
+
+| Patch | What it does |
+| --- | --- |
+| `0001-…guest-links…` | Settings > Labs > Guest link address: guest links on your own host (behind your own HTTPS reverse proxy) instead of T3 Connect. |
+| `0002-…wider-model-picker…` | The model list is 560 px wide instead of 360 px, so long model names fit. |
+| `0003-…no-product-analytics` | No product analytics: nothing is recorded or sent, and the ingest key and host are gone. OTLP export still goes only where you configure it. |
+| `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `nl.hommers.f3code`. |
+
+Rule for patches: never add a numbered database migration. T3 Code adds its own, and a
+collision makes the database refuse to start in one of the two apps. Store extra state in
+settings or in a separate file.
+
+## Scripts
+
+- `scripts/apply.sh [tag]` checks out a T3 Code release in `work/t3code` and applies the patches.
+  Without a tag it takes the newest nightly.
+- `scripts/build-mac.sh [tag]` applies, installs, builds `F3 Code.app` in `work/out`, checks it
+  for telemetry and signs it ad hoc.
+- `scripts/check-no-telemetry.sh <app>` fails when the app still contains the analytics endpoint or key.
+
+The build version is the T3 nightly version with `nightly` replaced by `preview`
+(`0.1.14-preview.20261205.5748`). Preview builds have no update feed, so F3 Code never
+updates itself to plain T3 Code.
+
+## Changing a patch
+
+1. `scripts/apply.sh` (the patches are now commits on branch `f3` in `work/t3code`).
+2. Change the code in `work/t3code` and amend the commit, or rebase interactively.
+3. Export: `git -C work/t3code format-patch --zero-commit --no-signature -o ../../patches "$(cat work/base-tag)"..f3`,
+   then update `patches/series`.
+
+## GitHub Actions
+
+`.github/workflows/build.yml` runs daily. When there is a new T3 Code nightly (or the patches
+changed) it applies the patches, runs the tests of the patched files, builds the app, checks it
+for telemetry and publishes `F3-Code-arm64.zip` as a release. When a patch no longer applies it
+opens an issue instead.

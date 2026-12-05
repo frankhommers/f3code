@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 12:07:21 +0100
+Subject: [PATCH 2/4] feat(web): wider model picker so long model names fit
+
+The model list grows from 360 px to 560 px; it still shrinks to the
+window on small screens.
+---
+ apps/web/src/components/chat/ModelPickerContent.tsx | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/apps/web/src/components/chat/ModelPickerContent.tsx b/apps/web/src/components/chat/ModelPickerContent.tsx
+index d8225da1..e3554ff1 100644
+--- a/apps/web/src/components/chat/ModelPickerContent.tsx
++++ b/apps/web/src/components/chat/ModelPickerContent.tsx
+@@ -962,7 +962,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
+       <div
+         ref={pickerContentRef}
+         className={cn(
+-          "relative flex w-screen max-w-90 flex-row overflow-hidden",
++          "relative flex w-screen max-w-140 flex-row overflow-hidden",
+           props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
+         )}
+         // Docked, the popup sets the height; a minimum here would overflow short windows.
