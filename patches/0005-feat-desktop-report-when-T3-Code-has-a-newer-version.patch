@@ -16,11 +16,11 @@ package.json.
  apps/desktop/src/updates/DesktopUpdates.ts    |  32 ++++++
  .../src/updates/UpstreamVersionCheck.test.ts  |  49 +++++++++
  .../src/updates/UpstreamVersionCheck.ts       | 104 ++++++++++++++++++
- .../web/src/components/desktopUpdate.logic.ts |   3 +
- .../components/sidebar/SidebarUpdatePill.tsx  |  10 +-
+ .../web/src/components/desktopUpdate.logic.ts |   5 +
+ .../components/sidebar/SidebarUpdatePill.tsx  |   6 +
  packages/contracts/src/ipc.ts                 |   5 +
  scripts/build-desktop-artifact.ts             |   6 +
- 7 files changed, 208 insertions(+), 1 deletion(-)
+ 7 files changed, 207 insertions(+)
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.test.ts
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.ts
 
@@ -240,10 +240,19 @@ index 000000000..fddb5afd9
 +  return yield* Effect.sleep(POLL_INTERVAL).pipe(Effect.andThen(check), Effect.forever);
 +});
 diff --git a/apps/web/src/components/desktopUpdate.logic.ts b/apps/web/src/components/desktopUpdate.logic.ts
-index 4922ee3b5..63b867360 100644
+index 4922ee3b5..1c6a9a6d5 100644
 --- a/apps/web/src/components/desktopUpdate.logic.ts
 +++ b/apps/web/src/components/desktopUpdate.logic.ts
-@@ -115,6 +115,9 @@ export function getDesktopUpdateButtonTooltip(
+@@ -33,6 +33,8 @@ function desktopReleaseRepositoryUrl(repository: string | undefined): string {
+ 
+ /** The download RPC can beat the updater's downloadedVersion event; fall back to the requested version. */
+ export function getDesktopUpdateDownloadedVersion(state: DesktopUpdateState): string | null {
++  // F3 Code: a newer T3 Code is not an update this app can download.
++  if (state.upstreamRebuild) return null;
+   return state.downloadedVersion ?? state.availableVersion;
+ }
+ 
+@@ -115,6 +117,9 @@ export function getDesktopUpdateButtonTooltip(
    state: DesktopUpdateState,
    resolve: MessageResolver = m,
  ): string {
@@ -254,21 +263,10 @@ index 4922ee3b5..63b867360 100644
      state.notAppliedVersion !== undefined &&
      (state.status === "available" || state.status === "downloaded") &&
 diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-index 396db469d..0e18dbcb5 100644
+index 396db469d..1fe49f28b 100644
 --- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
 +++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-@@ -238,7 +238,9 @@ function SidebarUpdateControl() {
-   const action = state ? resolveDesktopUpdateButtonAction(state) : "none";
-   const isDownloading = state?.status === "downloading";
-   const localUpdateVersion =
--    state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
-+    state && action !== "none" && !state.upstreamRebuild
-+      ? getDesktopUpdateDownloadedVersion(state)
-+      : null;
-   const everything = useUpdateEverything(localUpdateVersion);
-   const checkProviderUpdates = useCheckProviderUpdates();
-   const runsEverything = everything.hasUpdates && !isDownloading;
-@@ -305,6 +307,12 @@ function SidebarUpdateControl() {
+@@ -305,6 +305,12 @@ function SidebarUpdateControl() {
      if (!bridge || !state) return;
      setIsActionPending(true);
  
