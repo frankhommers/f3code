@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks out a T3 Code release in work/t3code and applies the patches listed in patches/series.
-# Usage: scripts/apply.sh [tag]   (default: the newest T3 Code nightly)
+# Usage: scripts/apply.sh [tag]   (default: the newest T3 Code release; F3_CHANNEL=nightly for nightlies)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

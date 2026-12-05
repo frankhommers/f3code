@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: T3 Code release tag (empty = newest nightly)
+        description: T3 Code tag (empty = newest release)
         required: false
         default: ""
   push:
@@ -79,7 +79,7 @@ jobs:
         if: steps.tag.outputs.skip != 'true'
         working-directory: work/t3code
         run: |
-          version="$(echo "${TAG#v}" | sed -E 's/-nightly\./-preview./')"
+          version="$("$GITHUB_WORKSPACE/scripts/version.sh" "$TAG")"
           node scripts/build-desktop-artifact.ts --platform mac --target dir --arch arm64 \
             --build-version "$version" --output-dir "$GITHUB_WORKSPACE/work/out"
         env:

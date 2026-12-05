@@ -24,13 +24,13 @@ settings or in a separate file.
 ## Scripts
 
 - `scripts/apply.sh [tag]` checks out a T3 Code release in `work/t3code` and applies the patches.
-  Without a tag it takes the newest nightly.
+  Without a tag it takes the newest release; set `F3_CHANNEL=nightly` for the newest nightly.
 - `scripts/build-mac.sh [tag]` applies, installs, builds `F3 Code.app` in `work/out`, checks it
   for telemetry and signs it ad hoc.
 - `scripts/check-no-telemetry.sh <app>` fails when the app still contains the analytics endpoint or key.
 
-The build version is the T3 nightly version with `nightly` replaced by `preview`
-(`0.1.14-preview.20261205.5748`). Preview builds have no update feed, so F3 Code never
+The build version is always a preview version (`scripts/version.sh`: `v0.1.13` becomes
+`0.1.13-preview.<date>.1`, a nightly keeps its number with `nightly` replaced by `preview`). Preview builds have no update feed, so F3 Code never
 updates itself to plain T3 Code.
 
 ## Changing a patch
@@ -42,7 +42,7 @@ updates itself to plain T3 Code.
 
 ## GitHub Actions
 
-`.github/workflows/build.yml` runs daily. When there is a new T3 Code nightly (or the patches
+`.github/workflows/build.yml` runs daily. When there is a new T3 Code release (or the patches
 changed) it applies the patches, runs the tests of the patched files, builds the app, checks it
 for telemetry and publishes `F3-Code-arm64.zip` as a release. When a patch no longer applies it
 opens an issue instead.

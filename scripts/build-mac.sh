@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds F3 Code.app for this Mac: applies the patches, installs, builds and checks it.
-# Usage: scripts/build-mac.sh [tag]   (default: the newest T3 Code nightly)
+# Usage: scripts/build-mac.sh [tag]   (default: the newest T3 Code release; F3_CHANNEL=nightly for nightlies)
 # The app lands in work/out; scripts/install-mac.sh copies it to /Applications.
 set -euo pipefail
 
@@ -12,13 +12,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 "$ROOT/scripts/apply.sh" "${1:-}"
 TAG="$(cat "$ROOT/work/base-tag")"
 
-# v0.1.14-nightly.20261205.5748 -> 0.1.14-preview.20261205.5748. A preview version builds
-# without an update feed, so F3 Code never updates itself to plain T3 Code.
-VERSION="$(echo "${TAG#v}" | sed -E 's/-nightly\./-preview./')"
-case "$VERSION" in
-  *-preview.*) ;;
-  *) VERSION="${VERSION}-preview.$(date +%Y%m%d).1" ;;
-esac
+VERSION="$("$ROOT/scripts/version.sh" "$TAG")"
 echo "F3 Code version: $VERSION"
 
 cd "$WORK"

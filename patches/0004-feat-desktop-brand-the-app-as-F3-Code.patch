@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
-Date: Sat, 5 Dec 2026 12:11:36 +0100
+Date: Sat, 5 Dec 2026 12:08:45 +0100
 Subject: [PATCH 4/4] feat(desktop): brand the app as F3 Code
 
 The app is called F3 Code with its own bundle id (tools.franks.f3code),
@@ -8,16 +8,15 @@ so macOS keeps it apart from T3 Code. It keeps T3's data folders
 (~/.t3 and t3code-v2), so it shares the database and the single-instance
 lock with T3 Code and the two never run at once.
 ---
- apps/desktop/package.json                            | 2 +-
- apps/desktop/src/app/DesktopAppIdentity.test.ts      | 4 ++--
- apps/desktop/src/app/DesktopEnvironment.ts           | 4 ++--
- apps/desktop/src/app/DesktopPreReadyPlatform.test.ts | 2 +-
- scripts/build-desktop-artifact.test.ts               | 4 ++--
- scripts/build-desktop-artifact.ts                    | 6 ++----
- 6 files changed, 10 insertions(+), 12 deletions(-)
+ apps/desktop/package.json                       | 2 +-
+ apps/desktop/src/app/DesktopAppIdentity.test.ts | 4 ++--
+ apps/desktop/src/app/DesktopEnvironment.ts      | 4 ++--
+ scripts/build-desktop-artifact.test.ts          | 4 ++--
+ scripts/build-desktop-artifact.ts               | 6 ++----
+ 5 files changed, 9 insertions(+), 11 deletions(-)
 
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index 97f4931a..9cb1df56 100644
+index 92a67f294..7bb517d94 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -44,5 +44,5 @@
@@ -28,7 +27,7 @@ index 97f4931a..9cb1df56 100644
 +  "productName": "F3 Code"
  }
 diff --git a/apps/desktop/src/app/DesktopAppIdentity.test.ts b/apps/desktop/src/app/DesktopAppIdentity.test.ts
-index 74d134c0..c5eaeefc 100644
+index 74d134c0b..c5eaeefcc 100644
 --- a/apps/desktop/src/app/DesktopAppIdentity.test.ts
 +++ b/apps/desktop/src/app/DesktopAppIdentity.test.ts
 @@ -200,9 +200,9 @@ describe("DesktopAppIdentity", () => {
@@ -44,7 +43,7 @@ index 74d134c0..c5eaeefc 100644
        { calls, environment },
      );
 diff --git a/apps/desktop/src/app/DesktopEnvironment.ts b/apps/desktop/src/app/DesktopEnvironment.ts
-index d012b5af..daba8a10 100644
+index d012b5afe..daba8a10c 100644
 --- a/apps/desktop/src/app/DesktopEnvironment.ts
 +++ b/apps/desktop/src/app/DesktopEnvironment.ts
 @@ -86,7 +86,7 @@ export class DesktopEnvironment extends Context.Service<
@@ -65,24 +64,11 @@ index d012b5af..daba8a10 100644
    };
  }
  
-diff --git a/apps/desktop/src/app/DesktopPreReadyPlatform.test.ts b/apps/desktop/src/app/DesktopPreReadyPlatform.test.ts
-index 1bfe5a61..338d662a 100644
---- a/apps/desktop/src/app/DesktopPreReadyPlatform.test.ts
-+++ b/apps/desktop/src/app/DesktopPreReadyPlatform.test.ts
-@@ -174,7 +174,7 @@ describe("DesktopPreReadyPlatform", () => {
-         assert.equal(identity.desktopName, "com.t3tools.T3Code.desktop");
-         assert.include(identity.desktopEntry ?? "", "Exec=/xdg/com.t3tools.T3Code/open-url %U");
-         assert.include(identity.handler ?? "", "app='/Applications/current.AppImage'");
--        assert.include(identity.desktopEntry ?? "", "Name=T3 Code (Beta)");
-+        assert.include(identity.desktopEntry ?? "", "Name=F3 Code");
-         assert.include(identity.desktopEntry ?? "", "MimeType=x-scheme-handler/t3code;");
-         assert.include(
-           identity.desktopEntry ?? "",
 diff --git a/scripts/build-desktop-artifact.test.ts b/scripts/build-desktop-artifact.test.ts
-index a5fd8054..282e3170 100644
+index 69520b75f..f07ab596b 100644
 --- a/scripts/build-desktop-artifact.test.ts
 +++ b/scripts/build-desktop-artifact.test.ts
-@@ -1626,7 +1626,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+@@ -1595,7 +1595,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
      });
  
      assert.deepStrictEqual(configuration, {
@@ -91,7 +77,7 @@ index a5fd8054..282e3170 100644
        teamId: "ABC1234567",
        rpDomains: ["example.clerk.accounts.dev"],
        provisioningProfilePath: "/tmp/t3code.provisionprofile",
-@@ -1649,7 +1649,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+@@ -1618,7 +1618,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
        "clerk.example.com",
        "example.clerk.accounts.dev",
      ]);
@@ -101,7 +87,7 @@ index a5fd8054..282e3170 100644
      assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
      assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index 862a30ee..932d9a78 100644
+index b6bb677fb..9911de6c8 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
@@ -113,7 +99,7 @@ index 862a30ee..932d9a78 100644
  const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
  
  const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
-@@ -2797,9 +2797,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+@@ -2798,9 +2798,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
  }
  
  export function resolveDesktopProductName(version: string): string {
