@@ -17,6 +17,8 @@ echo "F3 Code version: $VERSION"
 
 cd "$WORK"
 vp install
+# Recorded in the app for its check for newer T3 Code versions.
+export F3_UPSTREAM_TAG="$TAG"
 rm -rf "$OUT"
 node scripts/build-desktop-artifact.ts --platform mac --target dir --arch "$(uname -m)" \
   --build-version "$VERSION" --output-dir "$OUT"

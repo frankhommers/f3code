@@ -1,0 +1,330 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 12:49:01 +0100
+Subject: [PATCH 5/5] feat(desktop): report when T3 Code has a newer version to
+ build from
+
+F3 Code has no update feed of its own. Every 4 hours (and 15 seconds
+after startup) it asks GitHub for the newest T3 Code tag on the channel
+it was built from (releases or nightlies). When that is newer than the
+tag in the build, the update pill says T3 Code X is out and F3 Code
+needs a new build; clicking it opens the T3 Code release notes.
+
+The build records its T3 Code tag from F3_UPSTREAM_TAG in the packaged
+package.json.
+---
+ apps/desktop/src/updates/DesktopUpdates.ts    |  32 ++++++
+ .../src/updates/UpstreamVersionCheck.test.ts  |  49 +++++++++
+ .../src/updates/UpstreamVersionCheck.ts       | 104 ++++++++++++++++++
+ .../web/src/components/desktopUpdate.logic.ts |   3 +
+ .../components/sidebar/SidebarUpdatePill.tsx  |  10 +-
+ packages/contracts/src/ipc.ts                 |   5 +
+ scripts/build-desktop-artifact.ts             |   6 +
+ 7 files changed, 208 insertions(+), 1 deletion(-)
+ create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.test.ts
+ create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.ts
+
+diff --git a/apps/desktop/src/updates/DesktopUpdates.ts b/apps/desktop/src/updates/DesktopUpdates.ts
+index b6a9aa0ac..723f3c447 100644
+--- a/apps/desktop/src/updates/DesktopUpdates.ts
++++ b/apps/desktop/src/updates/DesktopUpdates.ts
+@@ -39,6 +39,8 @@ import * as IpcChannels from "../ipc/channels.ts";
+ import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+ import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
+ import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
++import * as UpstreamVersionCheck from "./UpstreamVersionCheck.ts";
++import { HttpClient } from "effect/http";
+ import {
+   normalizeDesktopUpdateReleaseNotes,
+   releaseNotesOfOfferedVersion,
+@@ -1364,6 +1366,36 @@ export const make = Effect.gen(function* () {
+         ),
+       );
+       if (Option.isSome(disabledReason)) {
++        // F3 Code has no feed of its own: report a newer T3 Code version to build from instead.
++        const upstreamHttpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
++        if (
++          environment.isPackaged &&
++          Option.isSome(upstreamHttpClient) &&
++          !(yield* hasUpdateFeedConfig)
++        ) {
++          const builtFrom = yield* fileSystem
++            .readFileString(environment.path.join(environment.appRoot, "package.json"))
++            .pipe(
++              Effect.map((raw) =>
++                Option.fromNullishOr(UpstreamVersionCheck.upstreamTagFromPackageJson(raw)),
++              ),
++              Effect.orElseSucceed(() => Option.none<string>()),
++            );
++          yield* UpstreamVersionCheck.pollUpstream({
++            builtFrom,
++            onNewer: (release) =>
++              updateState((state) => ({
++                ...state,
++                status: "available",
++                availableVersion: release.version,
++                message: `T3 Code ${release.version} is out. F3 Code needs a new build.`,
++                upstreamRebuild: release,
++              })),
++          }).pipe(
++            Effect.provideService(HttpClient.HttpClient, upstreamHttpClient.value),
++            Effect.forkScoped,
++          );
++        }
+         return;
+       }
+       yield* Ref.set(updaterConfiguredRef, true);
+diff --git a/apps/desktop/src/updates/UpstreamVersionCheck.test.ts b/apps/desktop/src/updates/UpstreamVersionCheck.test.ts
+new file mode 100644
+index 000000000..b95527353
+--- /dev/null
++++ b/apps/desktop/src/updates/UpstreamVersionCheck.test.ts
+@@ -0,0 +1,49 @@
++import { assert, describe, it } from "vite-plus/test";
++
++import {
++  newestUpstreamTag,
++  upstreamReleaseNewerThan,
++  upstreamTagFromPackageJson,
++} from "./UpstreamVersionCheck.ts";
++
++const TAGS = [
++  "v0.1.14-nightly.20261205.5748",
++  "android-beta-846",
++  "v0.1.14-nightly.20261204.5734",
++  "v0.1.13",
++  "v0.1.12",
++];
++
++describe("UpstreamVersionCheck", () => {
++  it("reads the tag F3 Code was built from", () => {
++    assert.equal(upstreamTagFromPackageJson('{"f3UpstreamTag":"v0.1.13"}'), "v0.1.13");
++    assert.equal(
++      upstreamTagFromPackageJson('{"f3UpstreamTag":"v0.1.14-nightly.20261205.5748"}'),
++      "v0.1.14-nightly.20261205.5748",
++    );
++    assert.equal(upstreamTagFromPackageJson('{"f3UpstreamTag":"main"}'), undefined);
++    assert.equal(upstreamTagFromPackageJson("{}"), undefined);
++    assert.equal(upstreamTagFromPackageJson("not json"), undefined);
++  });
++
++  it("compares a release build only with releases", () => {
++    assert.equal(newestUpstreamTag("v0.1.12", TAGS), "v0.1.13");
++    assert.deepEqual(upstreamReleaseNewerThan("v0.1.12", TAGS), {
++      version: "0.1.13",
++      url: "https://github.com/pingdotgg/t3code/releases/tag/v0.1.13",
++    });
++    assert.equal(upstreamReleaseNewerThan("v0.1.13", TAGS), undefined);
++  });
++
++  it("compares a nightly build only with nightlies", () => {
++    assert.equal(
++      newestUpstreamTag("v0.1.14-nightly.20261204.5734", TAGS),
++      "v0.1.14-nightly.20261205.5748",
++    );
++    assert.equal(
++      upstreamReleaseNewerThan("v0.1.14-nightly.20261204.5734", TAGS)?.version,
++      "0.1.14-nightly.20261205.5748",
++    );
++    assert.equal(upstreamReleaseNewerThan("v0.1.14-nightly.20261205.5748", TAGS), undefined);
++  });
++});
+diff --git a/apps/desktop/src/updates/UpstreamVersionCheck.ts b/apps/desktop/src/updates/UpstreamVersionCheck.ts
+new file mode 100644
+index 000000000..fddb5afd9
+--- /dev/null
++++ b/apps/desktop/src/updates/UpstreamVersionCheck.ts
+@@ -0,0 +1,104 @@
++/**
++ * F3 Code is T3 Code with patches and has no update feed of its own. This check reports
++ * when T3 Code has a newer version than the one F3 Code was built from, so you know
++ * F3 Code needs a new build. It asks GitHub for the newest T3 Code tag and sends nothing else.
++ */
++import { compareSemverVersions } from "@t3tools/shared/semver";
++import * as Duration from "effect/Duration";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
++
++const UPSTREAM_REPOSITORY = "pingdotgg/t3code";
++const STARTUP_DELAY = Duration.seconds(15);
++const POLL_INTERVAL = Duration.hours(4);
++const NIGHTLY_TAG = /^v?\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/;
++const RELEASE_TAG = /^v?\d+\.\d+\.\d+$/;
++
++export interface UpstreamRelease {
++  readonly version: string;
++  readonly url: string;
++}
++
++/** The T3 Code tag F3 Code was built from, written to the packaged package.json at build time. */
++export function upstreamTagFromPackageJson(raw: string): string | undefined {
++  try {
++    const parsed: unknown = JSON.parse(raw);
++    if (typeof parsed !== "object" || parsed === null) return undefined;
++    const tag = (parsed as { readonly f3UpstreamTag?: unknown }).f3UpstreamTag;
++    return typeof tag === "string" && (NIGHTLY_TAG.test(tag) || RELEASE_TAG.test(tag))
++      ? tag
++      : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++/** Picks the newest tag on the channel of the build's own tag: releases, or nightlies. */
++export function newestUpstreamTag(
++  builtFrom: string,
++  tags: ReadonlyArray<string>,
++): string | undefined {
++  const pattern = NIGHTLY_TAG.test(builtFrom) ? NIGHTLY_TAG : RELEASE_TAG;
++  let newest: string | undefined;
++  for (const tag of tags) {
++    if (!pattern.test(tag)) continue;
++    if (newest === undefined || compareSemverVersions(tag, newest) > 0) newest = tag;
++  }
++  return newest;
++}
++
++export function upstreamReleaseNewerThan(
++  builtFrom: string,
++  tags: ReadonlyArray<string>,
++): UpstreamRelease | undefined {
++  const newest = newestUpstreamTag(builtFrom, tags);
++  if (newest === undefined || compareSemverVersions(newest, builtFrom) <= 0) return undefined;
++  return {
++    version: newest.replace(/^v/, ""),
++    url: `https://github.com/${UPSTREAM_REPOSITORY}/releases/tag/${newest}`,
++  };
++}
++
++const UpstreamReleases = Schema.Array(
++  Schema.Struct({ tag_name: Schema.String, draft: Schema.optional(Schema.Boolean) }),
++);
++
++const fetchUpstreamTags = Effect.gen(function* () {
++  const client = yield* HttpClient.HttpClient;
++  const response = yield* client.execute(
++    HttpClientRequest.get(`https://api.github.com/repos/${UPSTREAM_REPOSITORY}/releases`, {
++      urlParams: { per_page: "50" },
++      headers: { Accept: "application/vnd.github+json" },
++    }),
++  );
++  const releases = yield* HttpClientResponse.schemaBodyJson(UpstreamReleases)(
++    yield* HttpClientResponse.filterStatusOk(response),
++  );
++  return releases.flatMap((release) => (release.draft === true ? [] : [release.tag_name]));
++}).pipe(Effect.timeout("15 seconds"));
++
++/**
++ * Checks 15 seconds after startup and then every 4 hours, and calls `onNewer` while T3 Code
++ * has a newer version than `builtFrom`. A failed check is logged and tried again next time.
++ */
++export const pollUpstream = Effect.fn("desktop.updates.pollUpstream")(function* (options: {
++  readonly builtFrom: Option.Option<string>;
++  readonly onNewer: (release: UpstreamRelease) => Effect.Effect<unknown>;
++}) {
++  if (Option.isNone(options.builtFrom)) return;
++  const builtFrom = options.builtFrom.value;
++  const check = fetchUpstreamTags.pipe(
++    Effect.flatMap((tags) => {
++      const release = upstreamReleaseNewerThan(builtFrom, tags);
++      return release === undefined ? Effect.void : Effect.asVoid(options.onNewer(release));
++    }),
++    Effect.catchCause((cause) =>
++      Effect.logWarning("Could not check for a newer T3 Code version", cause),
++    ),
++  );
++  yield* Effect.sleep(STARTUP_DELAY);
++  yield* check;
++  return yield* Effect.sleep(POLL_INTERVAL).pipe(Effect.andThen(check), Effect.forever);
++});
+diff --git a/apps/web/src/components/desktopUpdate.logic.ts b/apps/web/src/components/desktopUpdate.logic.ts
+index 4922ee3b5..63b867360 100644
+--- a/apps/web/src/components/desktopUpdate.logic.ts
++++ b/apps/web/src/components/desktopUpdate.logic.ts
+@@ -115,6 +115,9 @@ export function getDesktopUpdateButtonTooltip(
+   state: DesktopUpdateState,
+   resolve: MessageResolver = m,
+ ): string {
++  if (state.upstreamRebuild) {
++    return `T3 Code ${state.upstreamRebuild.version} is out. F3 Code needs a new build. Click for the release notes.`;
++  }
+   if (
+     state.notAppliedVersion !== undefined &&
+     (state.status === "available" || state.status === "downloaded") &&
+diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
+index 396db469d..0e18dbcb5 100644
+--- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
++++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
+@@ -238,7 +238,9 @@ function SidebarUpdateControl() {
+   const action = state ? resolveDesktopUpdateButtonAction(state) : "none";
+   const isDownloading = state?.status === "downloading";
+   const localUpdateVersion =
+-    state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
++    state && action !== "none" && !state.upstreamRebuild
++      ? getDesktopUpdateDownloadedVersion(state)
++      : null;
+   const everything = useUpdateEverything(localUpdateVersion);
+   const checkProviderUpdates = useCheckProviderUpdates();
+   const runsEverything = everything.hasUpdates && !isDownloading;
+@@ -305,6 +307,12 @@ function SidebarUpdateControl() {
+     if (!bridge || !state) return;
+     setIsActionPending(true);
+ 
++    // F3 Code: a newer T3 Code is not downloadable here; show its release notes instead.
++    if (state.upstreamRebuild) {
++      void bridge.openExternal(state.upstreamRebuild.url).finally(() => setIsActionPending(false));
++      return;
++    }
++
+     if (action === "download") {
+       void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() =>
+         setIsActionPending(false),
+diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
+index adbb28bbf..9d4649fb7 100644
+--- a/packages/contracts/src/ipc.ts
++++ b/packages/contracts/src/ipc.ts
+@@ -299,6 +299,8 @@ export interface DesktopUpdateState {
+   channelBlockedByPolicy?: true;
+   /** The check failed only because this build's track differs from the saved `channel`. */
+   trackMismatch?: { readonly buildChannel: DesktopUpdateChannel };
++  /** F3 Code: T3 Code has this newer version, so F3 Code needs a new build. */
++  upstreamRebuild?: { readonly version: string; readonly url: string };
+ }
+ 
+ export interface DesktopUpdateReleaseNote {
+@@ -344,6 +346,9 @@ export const DesktopUpdateStateSchema = Schema.Struct({
+   notAppliedVersion: Schema.optionalKey(Schema.String),
+   channelBlockedByPolicy: Schema.optionalKey(Schema.Literal(true)),
+   trackMismatch: Schema.optionalKey(Schema.Struct({ buildChannel: DesktopUpdateChannelSchema })),
++  upstreamRebuild: Schema.optionalKey(
++    Schema.Struct({ version: Schema.String, url: Schema.String }),
++  ),
+ });
+ 
+ export const DesktopCliCommandStateSchema = Schema.Struct({
+diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
+index 9911de6c8..2560d34e8 100644
+--- a/scripts/build-desktop-artifact.ts
++++ b/scripts/build-desktop-artifact.ts
+@@ -967,6 +967,8 @@ interface StagePackageJson {
+   readonly version: string;
+   readonly buildVersion: string;
+   readonly t3codeCommitHash: string;
++  /** F3 Code: the T3 Code tag this build was made from, for the upstream version check. */
++  readonly f3UpstreamTag?: string;
+   readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
+   readonly private: true;
+   readonly packageManager: string;
+@@ -3967,6 +3969,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+     version: appVersion,
+     buildVersion: appVersion,
+     t3codeCommitHash: commitHash,
++    ...Option.match(yield* Config.String("F3_UPSTREAM_TAG").pipe(Config.option), {
++      onNone: () => ({}),
++      onSome: (f3UpstreamTag) => ({ f3UpstreamTag }),
++    }),
+     // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
+     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
+     private: true,

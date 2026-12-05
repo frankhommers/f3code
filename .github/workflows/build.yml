@@ -84,6 +84,7 @@ jobs:
             --build-version "$version" --output-dir "$GITHUB_WORKSPACE/work/out"
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          F3_UPSTREAM_TAG: ${{ steps.tag.outputs.tag }}
 
       - name: Check for telemetry, sign and zip
         if: steps.tag.outputs.skip != 'true'
