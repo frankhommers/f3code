@@ -3,7 +3,7 @@ From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 12:11:36 +0100
 Subject: [PATCH 4/4] feat(desktop): brand the app as F3 Code
 
-The app is called F3 Code with its own bundle id (nl.hommers.f3code),
+The app is called F3 Code with its own bundle id (tools.franks.f3code),
 so macOS keeps it apart from T3 Code. It keeps T3's data folders
 (~/.t3 and t3code-v2), so it shares the database and the single-instance
 lock with T3 Code and the two never run at once.
@@ -79,7 +79,7 @@ index 1bfe5a61..338d662a 100644
          assert.include(
            identity.desktopEntry ?? "",
 diff --git a/scripts/build-desktop-artifact.test.ts b/scripts/build-desktop-artifact.test.ts
-index a5fd8054..5316703f 100644
+index a5fd8054..282e3170 100644
 --- a/scripts/build-desktop-artifact.test.ts
 +++ b/scripts/build-desktop-artifact.test.ts
 @@ -1626,7 +1626,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
@@ -87,7 +87,7 @@ index a5fd8054..5316703f 100644
  
      assert.deepStrictEqual(configuration, {
 -      appId: "com.t3tools.t3code",
-+      appId: "nl.hommers.f3code",
++      appId: "tools.franks.f3code",
        teamId: "ABC1234567",
        rpDomains: ["example.clerk.accounts.dev"],
        provisioningProfilePath: "/tmp/t3code.provisionprofile",
@@ -96,12 +96,12 @@ index a5fd8054..5316703f 100644
        "example.clerk.accounts.dev",
      ]);
 -    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
-+    assert.include(entitlements, "<string>ABC1234567.nl.hommers.f3code</string>");
++    assert.include(entitlements, "<string>ABC1234567.tools.franks.f3code</string>");
      assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
      assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
      assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index 862a30ee..ad953e37 100644
+index 862a30ee..932d9a78 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
@@ -109,7 +109,7 @@ index 862a30ee..ad953e37 100644
  
  const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 -const DESKTOP_APP_ID = "com.t3tools.t3code";
-+const DESKTOP_APP_ID = "nl.hommers.f3code";
++const DESKTOP_APP_ID = "tools.franks.f3code";
  const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
  
  const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);

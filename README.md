@@ -15,7 +15,7 @@ there to leave a patch out.
 | `0001-…guest-links…` | Settings > Labs > Guest link address: guest links on your own host (behind your own HTTPS reverse proxy) instead of T3 Connect. |
 | `0002-…wider-model-picker…` | The model list is 560 px wide instead of 360 px, so long model names fit. |
 | `0003-…no-product-analytics` | No product analytics: nothing is recorded or sent, and the ingest key and host are gone. OTLP export still goes only where you configure it. |
-| `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `nl.hommers.f3code`. |
+| `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `tools.franks.f3code`. |
 
 Rule for patches: never add a numbered database migration. T3 Code adds its own, and a
 collision makes the database refuse to start in one of the two apps. Store extra state in
