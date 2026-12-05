@@ -4,40 +4,55 @@ Date: Sat, 5 Dec 2026 12:49:01 +0100
 Subject: [PATCH 5/5] feat(desktop): report when T3 Code has a newer version to
  build from
 
-F3 Code has no update feed of its own. Every 4 hours (and 15 seconds
-after startup) it asks GitHub for the newest T3 Code tag on the channel
-it was built from (releases or nightlies). When that is newer than the
-tag in the build, the update pill says T3 Code X is out and F3 Code
-needs a new build; clicking it opens the T3 Code release notes.
+F3 Code has no update feed of its own. Instead the updater compares with
+T3 Code: 15 seconds after startup, every 4 hours, and whenever you use
+Check for Updates (menu or sidebar), it asks GitHub for the newest T3 Code
+tag on the channel it was built from (releases or nightlies).
+
+When that is newer than the tag in the build, the update pill and the
+menu say T3 Code X is out and F3 Code needs a new build; Release notes
+opens the T3 Code release on GitHub. Otherwise the check reports that
+F3 Code is up to date.
 
 The build records its T3 Code tag from F3_UPSTREAM_TAG in the packaged
 package.json.
 ---
- apps/desktop/src/updates/DesktopUpdates.ts    |  32 ++++++
- .../src/updates/UpstreamVersionCheck.test.ts  |  49 +++++++++
- .../src/updates/UpstreamVersionCheck.ts       | 104 ++++++++++++++++++
- .../web/src/components/desktopUpdate.logic.ts |   5 +
- .../components/sidebar/SidebarUpdatePill.tsx  |   6 +
- packages/contracts/src/ipc.ts                 |   5 +
- scripts/build-desktop-artifact.ts             |   6 +
- 7 files changed, 207 insertions(+)
+ apps/desktop/src/updates/DesktopUpdates.ts    | 83 +++++++++++++++++
+ .../src/updates/UpstreamVersionCheck.test.ts  | 49 ++++++++++
+ .../src/updates/UpstreamVersionCheck.ts       | 92 +++++++++++++++++++
+ .../src/window/DesktopApplicationMenu.ts      | 27 +++++-
+ .../web/src/components/desktopUpdate.logic.ts |  5 +
+ .../components/sidebar/SidebarUpdatePill.tsx  |  6 ++
+ packages/contracts/src/ipc.ts                 |  5 +
+ scripts/build-desktop-artifact.ts             |  6 ++
+ 8 files changed, 268 insertions(+), 5 deletions(-)
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.test.ts
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.ts
 
 diff --git a/apps/desktop/src/updates/DesktopUpdates.ts b/apps/desktop/src/updates/DesktopUpdates.ts
-index b6a9aa0ac..723f3c447 100644
+index b6a9aa0ac..fa9e82a4e 100644
 --- a/apps/desktop/src/updates/DesktopUpdates.ts
 +++ b/apps/desktop/src/updates/DesktopUpdates.ts
-@@ -39,6 +39,8 @@ import * as IpcChannels from "../ipc/channels.ts";
+@@ -39,6 +39,9 @@ import * as IpcChannels from "../ipc/channels.ts";
  import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
  import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
  import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 +import * as UpstreamVersionCheck from "./UpstreamVersionCheck.ts";
++import * as ElectronShell from "../electron/ElectronShell.ts";
 +import { HttpClient } from "effect/http";
  import {
    normalizeDesktopUpdateReleaseNotes,
    releaseNotesOfOfferedVersion,
-@@ -1364,6 +1366,36 @@ export const make = Effect.gen(function* () {
+@@ -434,6 +437,8 @@ export const make = Effect.gen(function* () {
+   const stateChanges = yield* PubSub.sliding<DesktopUpdateState>(16);
+   // Serialize writes and publishes against subscription so snapshots cannot overlap the first change.
+   const stateMutex = yield* Semaphore.make(1);
++  // F3 Code: without a feed of its own, checks compare with T3 Code's newest version instead.
++  const upstreamCheckRef = yield* Ref.make(Option.none<Effect.Effect<DesktopUpdateState>>());
+ 
+   const emitState = Ref.get(updateStateRef).pipe(
+     Effect.flatMap((state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state)),
+@@ -1364,6 +1369,73 @@ export const make = Effect.gen(function* () {
          ),
        );
        if (Option.isSome(disabledReason)) {
@@ -56,24 +71,86 @@ index b6a9aa0ac..723f3c447 100644
 +              ),
 +              Effect.orElseSucceed(() => Option.none<string>()),
 +            );
-+          yield* UpstreamVersionCheck.pollUpstream({
-+            builtFrom,
-+            onNewer: (release) =>
-+              updateState((state) => ({
-+                ...state,
-+                status: "available",
-+                availableVersion: release.version,
-+                message: `T3 Code ${release.version} is out. F3 Code needs a new build.`,
-+                upstreamRebuild: release,
-+              })),
-+          }).pipe(
-+            Effect.provideService(HttpClient.HttpClient, upstreamHttpClient.value),
-+            Effect.forkScoped,
-+          );
++          if (Option.isSome(builtFrom)) {
++            const httpClient = upstreamHttpClient.value;
++            const runUpstreamCheck: Effect.Effect<DesktopUpdateState> = Effect.gen(function* () {
++              yield* updateState((state) => ({ ...state, status: "checking", message: null }));
++              const release = yield* UpstreamVersionCheck.checkUpstreamOnce(builtFrom.value).pipe(
++                Effect.provideService(HttpClient.HttpClient, httpClient),
++                Effect.asSome,
++                Effect.catchCause((cause) =>
++                  Effect.logWarning("Could not check for a newer T3 Code version", cause).pipe(
++                    Effect.as(Option.none()),
++                  ),
++                ),
++              );
++              const checkedAt = yield* currentIsoTimestamp;
++              return yield* updateState((state) => {
++                const next: DesktopUpdateState = {
++                  ...state,
++                  enabled: true,
++                  checkedAt,
++                  errorContext: null,
++                };
++                delete next.upstreamRebuild;
++                if (Option.isNone(release)) {
++                  return {
++                    ...next,
++                    status: "error",
++                    errorContext: "check",
++                    message: "Could not get the newest T3 Code version from GitHub.",
++                  };
++                }
++                if (release.value === undefined) {
++                  return { ...next, status: "up-to-date", availableVersion: null, message: null };
++                }
++                return {
++                  ...next,
++                  status: "available",
++                  availableVersion: release.value.version,
++                  message: `T3 Code ${release.value.version} is out. F3 Code needs a new build.`,
++                  upstreamRebuild: release.value,
++                };
++              });
++            });
++            yield* Ref.set(upstreamCheckRef, Option.some(runUpstreamCheck));
++            yield* updateState((state) => ({
++              ...state,
++              enabled: true,
++              status: "idle",
++              message: null,
++            }));
++            yield* UpstreamVersionCheck.pollUpstream(runUpstreamCheck).pipe(Effect.forkScoped);
++          }
 +        }
          return;
        }
        yield* Ref.set(updaterConfiguredRef, true);
+@@ -1479,6 +1551,10 @@ export const make = Effect.gen(function* () {
+     ) {
+       yield* Effect.annotateCurrentSpan({ reason });
+       if (!(yield* Ref.get(updaterConfiguredRef))) {
++        const upstreamCheck = yield* Ref.get(upstreamCheckRef);
++        if (Option.isSome(upstreamCheck)) {
++          return { checked: true, state: yield* upstreamCheck.value };
++        }
+         return {
+           checked: false,
+           state: yield* Ref.get(updateStateRef),
+@@ -1491,6 +1567,13 @@ export const make = Effect.gen(function* () {
+       };
+     }),
+     download: Effect.gen(function* () {
++      // F3 Code: a newer T3 Code is not downloadable; open its release notes instead.
++      const offered = yield* Ref.get(updateStateRef);
++      if (offered.upstreamRebuild !== undefined) {
++        const shell = yield* Effect.serviceOption(ElectronShell.ElectronShell);
++        if (Option.isSome(shell)) yield* shell.value.openExternal(offered.upstreamRebuild.url);
++        return { accepted: true, completed: false, state: offered };
++      }
+       const result = yield* downloadAvailableUpdate(true);
+       return {
+         accepted: result.accepted,
 diff --git a/apps/desktop/src/updates/UpstreamVersionCheck.test.ts b/apps/desktop/src/updates/UpstreamVersionCheck.test.ts
 new file mode 100644
 index 000000000..b95527353
@@ -131,10 +208,10 @@ index 000000000..b95527353
 +});
 diff --git a/apps/desktop/src/updates/UpstreamVersionCheck.ts b/apps/desktop/src/updates/UpstreamVersionCheck.ts
 new file mode 100644
-index 000000000..fddb5afd9
+index 000000000..62b6f61c0
 --- /dev/null
 +++ b/apps/desktop/src/updates/UpstreamVersionCheck.ts
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,92 @@
 +/**
 + * F3 Code is T3 Code with patches and has no update feed of its own. This check reports
 + * when T3 Code has a newer version than the one F3 Code was built from, so you know
@@ -143,7 +220,6 @@ index 000000000..fddb5afd9
 +import { compareSemverVersions } from "@t3tools/shared/semver";
 +import * as Duration from "effect/Duration";
 +import * as Effect from "effect/Effect";
-+import * as Option from "effect/Option";
 +import * as Schema from "effect/Schema";
 +import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 +
@@ -216,29 +292,92 @@ index 000000000..fddb5afd9
 +  return releases.flatMap((release) => (release.draft === true ? [] : [release.tag_name]));
 +}).pipe(Effect.timeout("15 seconds"));
 +
-+/**
-+ * Checks 15 seconds after startup and then every 4 hours, and calls `onNewer` while T3 Code
-+ * has a newer version than `builtFrom`. A failed check is logged and tried again next time.
-+ */
-+export const pollUpstream = Effect.fn("desktop.updates.pollUpstream")(function* (options: {
-+  readonly builtFrom: Option.Option<string>;
-+  readonly onNewer: (release: UpstreamRelease) => Effect.Effect<unknown>;
-+}) {
-+  if (Option.isNone(options.builtFrom)) return;
-+  const builtFrom = options.builtFrom.value;
-+  const check = fetchUpstreamTags.pipe(
-+    Effect.flatMap((tags) => {
-+      const release = upstreamReleaseNewerThan(builtFrom, tags);
-+      return release === undefined ? Effect.void : Effect.asVoid(options.onNewer(release));
-+    }),
-+    Effect.catchCause((cause) =>
-+      Effect.logWarning("Could not check for a newer T3 Code version", cause),
-+    ),
-+  );
++/** One check: the newer T3 Code release, or undefined when `builtFrom` is the newest. */
++export const checkUpstreamOnce = (builtFrom: string) =>
++  fetchUpstreamTags.pipe(Effect.map((tags) => upstreamReleaseNewerThan(builtFrom, tags)));
++
++/** Runs `check` 15 seconds after startup and then every 4 hours. */
++export const pollUpstream = Effect.fn("desktop.updates.pollUpstream")(function* (
++  check: Effect.Effect<unknown>,
++) {
 +  yield* Effect.sleep(STARTUP_DELAY);
 +  yield* check;
 +  return yield* Effect.sleep(POLL_INTERVAL).pipe(Effect.andThen(check), Effect.forever);
 +});
+diff --git a/apps/desktop/src/window/DesktopApplicationMenu.ts b/apps/desktop/src/window/DesktopApplicationMenu.ts
+index 6c9cb3fe0..a211f7cc5 100644
+--- a/apps/desktop/src/window/DesktopApplicationMenu.ts
++++ b/apps/desktop/src/window/DesktopApplicationMenu.ts
+@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
+ import * as Option from "effect/Option";
+ import * as Schema from "effect/Schema";
+ 
+-import type { DesktopUpdateChannel } from "@t3tools/contracts";
++import type { DesktopUpdateChannel, DesktopUpdateCheckResult } from "@t3tools/contracts";
+ import * as Electron from "electron";
+ import { msg } from "gt-i18n";
+ 
+@@ -74,10 +74,12 @@ const trackLabel = (channel: DesktopUpdateChannel) =>
+     ? m(msg("Nightly", { $context: "release track" }))
+     : m(msg("Stable", { $context: "release track" }));
+ 
+-const checkForUpdatesFromMenu = Effect.gen(function* () {
++const checkForUpdatesFromMenu = Effect.fn("desktop.menu.checkForUpdates")(function* (
++  checked?: DesktopUpdateCheckResult,
++) {
+   const updates = yield* DesktopUpdates.DesktopUpdates;
+   const electronDialog = yield* ElectronDialog.ElectronDialog;
+-  const result = yield* updates.check("menu");
++  const result = checked ?? (yield* updates.check("menu"));
+   const updateState = result.state;
+ 
+   if (updateState.status === "up-to-date") {
+@@ -89,6 +91,18 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
+       }),
+       buttons: [m(msg("OK"))],
+     });
++  } else if (updateState.status === "available" && updateState.upstreamRebuild !== undefined) {
++    // F3 Code: T3 Code has a newer version, so F3 Code needs a new build.
++    const { response } = yield* electronDialog.showMessageBox({
++      type: "info",
++      title: "T3 Code update",
++      message: `T3 Code ${updateState.upstreamRebuild.version} is out.`,
++      detail: `F3 Code needs a new build. You're running F3 Code ${updateState.currentVersion}.`,
++      buttons: ["Release notes", "Later"],
++      defaultId: 0,
++      cancelId: 1,
++    });
++    if (response === 0) yield* updates.download;
+   } else if (updateState.status === "available") {
+     const { response } = yield* electronDialog.showMessageBox({
+       type: "info",
+@@ -155,13 +169,16 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
+       buttons: [m(msg("OK"))],
+     });
+   }
+-}).pipe(Effect.withSpan("desktop.menu.checkForUpdates"));
++});
+ 
+ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
+   const updates = yield* DesktopUpdates.DesktopUpdates;
+   const electronDialog = yield* ElectronDialog.ElectronDialog;
+   const disabledReason = yield* updates.disabledReason;
+   if (Option.isSome(disabledReason)) {
++    // F3 Code: without a feed, the check compares with T3 Code's newest version.
++    const upstream = yield* updates.check("menu");
++    if (upstream.checked) return yield* checkForUpdatesFromMenu(upstream);
+     yield* logUpdaterInfo("manual update check requested, but updates are disabled", {
+       disabledReason: disabledReason.value,
+     });
+@@ -178,7 +195,7 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
+   // Opening a window before backend confirmation can strand it on failed auth bootstrap.
+   const desktopWindow = yield* DesktopWindow.DesktopWindow;
+   yield* desktopWindow.activate;
+-  yield* checkForUpdatesFromMenu;
++  yield* checkForUpdatesFromMenu();
+ }).pipe(Effect.withSpan("desktop.menu.handleCheckForUpdatesClick"));
+ 
+ /** @public */
 diff --git a/apps/web/src/components/desktopUpdate.logic.ts b/apps/web/src/components/desktopUpdate.logic.ts
 index 4922ee3b5..1c6a9a6d5 100644
 --- a/apps/web/src/components/desktopUpdate.logic.ts
