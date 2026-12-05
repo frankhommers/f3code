@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$(find "$ROOT/work/out" -maxdepth 3 -name 'F3 Code.app' -type d | head -1)"
 [ -n "$APP" ] || { echo "No F3 Code.app in work/out; run scripts/build-mac.sh first." >&2; exit 1; }
-if pgrep -f "/Applications/F3 Code.app/" >/dev/null; then
+if LC_ALL=C pgrep -f "/Applications/F3 Code.app/" >/dev/null; then
   echo "F3 Code is running; quit it first." >&2
   exit 1
 fi
