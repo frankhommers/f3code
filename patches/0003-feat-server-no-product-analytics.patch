@@ -12,10 +12,10 @@ and metrics still go only to the endpoint you configure.
  2 files changed, 15 insertions(+), 3 deletions(-)
 
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index 491669209..b718cd162 100644
+index e431ee0c3..5df79a8e1 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -880,7 +880,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+@@ -899,7 +899,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
    Layer.provideMerge(TraceDiagnostics.layer),
    Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
    // Layers memoize by reference, so this is the same policy the settings layer reads.
@@ -25,7 +25,7 @@ index 491669209..b718cd162 100644
    Layer.provideMerge(RemoteOpenTargets.layer),
    Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),
 diff --git a/apps/server/src/telemetry/AnalyticsService.ts b/apps/server/src/telemetry/AnalyticsService.ts
-index 160c721e8..5efd23777 100644
+index fda1e240e..cb7850960 100644
 --- a/apps/server/src/telemetry/AnalyticsService.ts
 +++ b/apps/server/src/telemetry/AnalyticsService.ts
 @@ -69,10 +69,10 @@ function retryDelayMs(failures: number, random: number): number {

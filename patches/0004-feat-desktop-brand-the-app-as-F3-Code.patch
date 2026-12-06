@@ -9,14 +9,14 @@ so macOS keeps it apart from T3 Code. It keeps T3's data folders
 lock with T3 Code and the two never run at once.
 ---
  apps/desktop/package.json                       | 2 +-
- apps/desktop/src/app/DesktopAppIdentity.test.ts | 4 ++--
+ apps/desktop/src/app/DesktopAppIdentity.test.ts | 7 +++++--
  apps/desktop/src/app/DesktopEnvironment.ts      | 4 ++--
  scripts/build-desktop-artifact.test.ts          | 4 ++--
  scripts/build-desktop-artifact.ts               | 6 ++----
- 5 files changed, 9 insertions(+), 11 deletions(-)
+ 5 files changed, 12 insertions(+), 11 deletions(-)
 
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index 92a67f294..7bb517d94 100644
+index 97f4931a9..9cb1df56f 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -44,5 +44,5 @@
@@ -27,21 +27,24 @@ index 92a67f294..7bb517d94 100644
 +  "productName": "F3 Code"
  }
 diff --git a/apps/desktop/src/app/DesktopAppIdentity.test.ts b/apps/desktop/src/app/DesktopAppIdentity.test.ts
-index 74d134c0b..c5eaeefcc 100644
+index 28073de5d..731b11285 100644
 --- a/apps/desktop/src/app/DesktopAppIdentity.test.ts
 +++ b/apps/desktop/src/app/DesktopAppIdentity.test.ts
-@@ -200,9 +200,9 @@ describe("DesktopAppIdentity", () => {
+@@ -176,9 +176,12 @@ describe("DesktopAppIdentity", () => {
  
-         const runtimeName = calls.setName[0];
-         assert.isDefined(runtimeName);
--        assert.equal(runtimeName, `T3 Code ${stage}`);
-+        assert.equal(runtimeName, `F3 Code ${stage}`);
-         assert.match(runtimeName.replaceAll(" ", ""), /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/);
--        assert.equal(calls.setAboutPanelOptions[0]?.applicationName, `T3 Code (${stage})`);
-+        assert.equal(calls.setAboutPanelOptions[0]?.applicationName, stage === "Dev" ? `F3 Code (${stage})` : "F3 Code");
-       }),
-       { calls, environment },
-     );
+           const runtimeName = calls.setName[0];
+           assert.isDefined(runtimeName);
+-          assert.equal(runtimeName, `T3 Code ${stage}`);
++          assert.equal(runtimeName, `F3 Code ${stage}`);
+           assert.match(runtimeName.replaceAll(" ", ""), /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/);
+-          assert.equal(calls.setAboutPanelOptions[0]?.applicationName, `T3 Code (${stage})`);
++          assert.equal(
++            calls.setAboutPanelOptions[0]?.applicationName,
++            stage === "Dev" ? `F3 Code (${stage})` : "F3 Code",
++          );
+         }),
+         { calls, environment },
+       );
 diff --git a/apps/desktop/src/app/DesktopEnvironment.ts b/apps/desktop/src/app/DesktopEnvironment.ts
 index d012b5afe..daba8a10c 100644
 --- a/apps/desktop/src/app/DesktopEnvironment.ts
@@ -65,10 +68,10 @@ index d012b5afe..daba8a10c 100644
  }
  
 diff --git a/scripts/build-desktop-artifact.test.ts b/scripts/build-desktop-artifact.test.ts
-index 69520b75f..f07ab596b 100644
+index 23e4a5ad7..22064d106 100644
 --- a/scripts/build-desktop-artifact.test.ts
 +++ b/scripts/build-desktop-artifact.test.ts
-@@ -1595,7 +1595,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+@@ -895,7 +895,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
      });
  
      assert.deepStrictEqual(configuration, {
@@ -77,7 +80,7 @@ index 69520b75f..f07ab596b 100644
        teamId: "ABC1234567",
        rpDomains: ["example.clerk.accounts.dev"],
        provisioningProfilePath: "/tmp/t3code.provisionprofile",
-@@ -1618,7 +1618,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+@@ -918,7 +918,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
        "clerk.example.com",
        "example.clerk.accounts.dev",
      ]);
@@ -87,7 +90,7 @@ index 69520b75f..f07ab596b 100644
      assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
      assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index b6bb677fb..9911de6c8 100644
+index a8ddf5bf4..bf98b190b 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
@@ -99,7 +102,7 @@ index b6bb677fb..9911de6c8 100644
  const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
  
  const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
-@@ -2798,9 +2798,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+@@ -2803,9 +2803,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
  }
  
  export function resolveDesktopProductName(version: string): string {

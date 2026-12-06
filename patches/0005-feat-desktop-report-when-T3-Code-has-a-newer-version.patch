@@ -22,18 +22,18 @@ package.json.
  .../src/updates/UpstreamVersionCheck.ts       | 93 +++++++++++++++++++
  .../src/window/DesktopApplicationMenu.ts      | 27 +++++-
  .../web/src/components/desktopUpdate.logic.ts |  5 +
- .../components/sidebar/SidebarUpdatePill.tsx  |  6 ++
+ .../components/sidebar/SidebarUpdatePill.tsx  |  9 +-
  packages/contracts/src/ipc.ts                 |  5 +
  scripts/build-desktop-artifact.ts             |  6 ++
- 8 files changed, 269 insertions(+), 5 deletions(-)
+ 8 files changed, 271 insertions(+), 6 deletions(-)
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.test.ts
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.ts
 
 diff --git a/apps/desktop/src/updates/DesktopUpdates.ts b/apps/desktop/src/updates/DesktopUpdates.ts
-index b6a9aa0ac..fa9e82a4e 100644
+index 5482c2bba..dbbe208ac 100644
 --- a/apps/desktop/src/updates/DesktopUpdates.ts
 +++ b/apps/desktop/src/updates/DesktopUpdates.ts
-@@ -39,6 +39,9 @@ import * as IpcChannels from "../ipc/channels.ts";
+@@ -41,6 +41,9 @@ import * as IpcChannels from "../ipc/channels.ts";
  import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
  import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
  import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
@@ -43,7 +43,7 @@ index b6a9aa0ac..fa9e82a4e 100644
  import {
    normalizeDesktopUpdateReleaseNotes,
    releaseNotesOfOfferedVersion,
-@@ -434,6 +437,8 @@ export const make = Effect.gen(function* () {
+@@ -439,6 +442,8 @@ export const make = Effect.gen(function* () {
    const stateChanges = yield* PubSub.sliding<DesktopUpdateState>(16);
    // Serialize writes and publishes against subscription so snapshots cannot overlap the first change.
    const stateMutex = yield* Semaphore.make(1);
@@ -52,7 +52,7 @@ index b6a9aa0ac..fa9e82a4e 100644
  
    const emitState = Ref.get(updateStateRef).pipe(
      Effect.flatMap((state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state)),
-@@ -1364,6 +1369,73 @@ export const make = Effect.gen(function* () {
+@@ -1415,6 +1420,73 @@ export const make = Effect.gen(function* () {
          ),
        );
        if (Option.isSome(disabledReason)) {
@@ -126,7 +126,7 @@ index b6a9aa0ac..fa9e82a4e 100644
          return;
        }
        yield* Ref.set(updaterConfiguredRef, true);
-@@ -1479,6 +1551,10 @@ export const make = Effect.gen(function* () {
+@@ -1530,6 +1602,10 @@ export const make = Effect.gen(function* () {
      ) {
        yield* Effect.annotateCurrentSpan({ reason });
        if (!(yield* Ref.get(updaterConfiguredRef))) {
@@ -137,7 +137,7 @@ index b6a9aa0ac..fa9e82a4e 100644
          return {
            checked: false,
            state: yield* Ref.get(updateStateRef),
-@@ -1491,6 +1567,13 @@ export const make = Effect.gen(function* () {
+@@ -1542,6 +1618,13 @@ export const make = Effect.gen(function* () {
        };
      }),
      download: Effect.gen(function* () {
@@ -306,7 +306,7 @@ index 000000000..69b8f926d
 +  return yield* Effect.sleep(POLL_INTERVAL).pipe(Effect.andThen(check), Effect.forever);
 +});
 diff --git a/apps/desktop/src/window/DesktopApplicationMenu.ts b/apps/desktop/src/window/DesktopApplicationMenu.ts
-index 6c9cb3fe0..a211f7cc5 100644
+index 79d7367bb..1eb6dab9c 100644
 --- a/apps/desktop/src/window/DesktopApplicationMenu.ts
 +++ b/apps/desktop/src/window/DesktopApplicationMenu.ts
 @@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
@@ -319,8 +319,8 @@ index 6c9cb3fe0..a211f7cc5 100644
  import { msg } from "gt-i18n";
  
 @@ -74,10 +74,12 @@ const trackLabel = (channel: DesktopUpdateChannel) =>
-     ? m(msg("Nightly", { $context: "release track" }))
-     : m(msg("Stable", { $context: "release track" }));
+     ? m(msg({ context: "release track" })`Nightly`)
+     : m(msg({ context: "release track" })`Stable`);
  
 -const checkForUpdatesFromMenu = Effect.gen(function* () {
 +const checkForUpdatesFromMenu = Effect.fn("desktop.menu.checkForUpdates")(function* (
@@ -334,7 +334,7 @@ index 6c9cb3fe0..a211f7cc5 100644
  
    if (updateState.status === "up-to-date") {
 @@ -89,6 +91,18 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
-       }),
+       ),
        buttons: [m(msg("OK"))],
      });
 +  } else if (updateState.status === "available" && updateState.upstreamRebuild !== undefined) {
@@ -352,7 +352,7 @@ index 6c9cb3fe0..a211f7cc5 100644
    } else if (updateState.status === "available") {
      const { response } = yield* electronDialog.showMessageBox({
        type: "info",
-@@ -155,13 +169,16 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
+@@ -142,13 +156,16 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
        buttons: [m(msg("OK"))],
      });
    }
@@ -370,7 +370,7 @@ index 6c9cb3fe0..a211f7cc5 100644
      yield* logUpdaterInfo("manual update check requested, but updates are disabled", {
        disabledReason: disabledReason.value,
      });
-@@ -178,7 +195,7 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
+@@ -165,7 +182,7 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
    // Opening a window before backend confirmation can strand it on failed auth bootstrap.
    const desktopWindow = yield* DesktopWindow.DesktopWindow;
    yield* desktopWindow.activate;
@@ -380,7 +380,7 @@ index 6c9cb3fe0..a211f7cc5 100644
  
  /** @public */
 diff --git a/apps/web/src/components/desktopUpdate.logic.ts b/apps/web/src/components/desktopUpdate.logic.ts
-index 4922ee3b5..1c6a9a6d5 100644
+index 2b1a22fdd..7d5e61581 100644
 --- a/apps/web/src/components/desktopUpdate.logic.ts
 +++ b/apps/web/src/components/desktopUpdate.logic.ts
 @@ -33,6 +33,8 @@ function desktopReleaseRepositoryUrl(repository: string | undefined): string {
@@ -403,10 +403,20 @@ index 4922ee3b5..1c6a9a6d5 100644
      state.notAppliedVersion !== undefined &&
      (state.status === "available" || state.status === "downloaded") &&
 diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-index 396db469d..1fe49f28b 100644
+index 2c410b6a1..20e3bd304 100644
 --- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
 +++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-@@ -305,6 +305,12 @@ function SidebarUpdateControl() {
+@@ -241,7 +241,8 @@ function SidebarUpdateControl() {
+     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
+   const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
+   const checkProviderUpdates = useCheckProviderUpdates();
+-  const runsEverything = everything.hasUpdates && !isDownloading;
++  // F3 Code: a pending rebuild on a newer T3 Code goes first; "update everything" cannot do it.
++  const runsEverything = everything.hasUpdates && !isDownloading && !state?.upstreamRebuild;
+   // A local update alone still confirms through the dialog when it would leave servers behind.
+   const confirmsEverything =
+     runsEverything ||
+@@ -318,6 +319,12 @@ function SidebarUpdateControl() {
      if (!bridge || !state) return;
      setIsActionPending(true);
  
@@ -420,7 +430,7 @@ index 396db469d..1fe49f28b 100644
        void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() =>
          setIsActionPending(false),
 diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
-index adbb28bbf..9d4649fb7 100644
+index ed91db385..135b1b82f 100644
 --- a/packages/contracts/src/ipc.ts
 +++ b/packages/contracts/src/ipc.ts
 @@ -299,6 +299,8 @@ export interface DesktopUpdateState {
@@ -443,7 +453,7 @@ index adbb28bbf..9d4649fb7 100644
  
  export const DesktopCliCommandStateSchema = Schema.Struct({
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index 9911de6c8..2560d34e8 100644
+index bf98b190b..56cecf19e 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -967,6 +967,8 @@ interface StagePackageJson {
@@ -455,7 +465,7 @@ index 9911de6c8..2560d34e8 100644
    readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
    readonly private: true;
    readonly packageManager: string;
-@@ -3967,6 +3969,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4090,6 +4092,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
      version: appVersion,
      buildVersion: appVersion,
      t3codeCommitHash: commitHash,
