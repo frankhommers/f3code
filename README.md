@@ -3,7 +3,7 @@
 T3 Code with a few patches on top, rebuilt for every new T3 Code release.
 
 F3 Code uses T3 Code's own data (`~/.t3` and the `t3code-v2` app folder), so you can switch
-between T3 Code and F3 Code. They share a single-instance lock, so only one of them runs at a time.
+between T3 Code and F3 Code. They share a single-instance lock, so only one of them runs at a time; F3 Code offers to close T3 Code when it is open (patch 0006).
 
 ## Patches
 
@@ -17,6 +17,7 @@ there to leave a patch out.
 | `0003-…no-product-analytics` | No product analytics: nothing is recorded or sent, and the ingest key and host are gone. OTLP export still goes only where you configure it. |
 | `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `tools.franks.f3code`. |
 | `0005-…report-when-T3-Code-has-a-newer-version…` | F3 Code has no update feed. 15 seconds after startup and every 4 hours it asks GitHub for the newest T3 Code tag on the channel it was built from; when that is newer, the update pill says F3 Code needs a new build and links to the T3 release notes. |
+| `0006-…offer-to-switch-when-T3-Code-is-already-open` | F3 Code and T3 Code share one data folder, so only one can run. When T3 Code is open, F3 Code asks to close it and starts in its place instead of quitting without a word. |
 
 Rule for patches: never add a numbered database migration. T3 Code adds its own, and a
 collision makes the database refuse to start in one of the two apps. Store extra state in

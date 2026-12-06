@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 11:31:40 +0100
+Subject: [PATCH 6/6] feat(desktop): offer to switch when T3 Code is already
+ open
+
+F3 Code and T3 Code share one data folder and so one single-instance lock. When T3 Code holds it, F3 Code used to quit without a word and T3 Code came to the front. Now F3 Code asks to close T3 Code, waits for it to exit and relaunches itself. When F3 Code itself is already running, the usual behaviour stays.
+---
+ apps/desktop/src/app/DesktopClerk.ts          |   9 ++
+ .../src/app/DesktopSharedDataSwitch.test.ts   |  24 ++++
+ .../src/app/DesktopSharedDataSwitch.ts        | 113 ++++++++++++++++++
+ 3 files changed, 146 insertions(+)
+ create mode 100644 apps/desktop/src/app/DesktopSharedDataSwitch.test.ts
+ create mode 100644 apps/desktop/src/app/DesktopSharedDataSwitch.ts
+
+diff --git a/apps/desktop/src/app/DesktopClerk.ts b/apps/desktop/src/app/DesktopClerk.ts
+index e84dea472..d8a11e76d 100644
+--- a/apps/desktop/src/app/DesktopClerk.ts
++++ b/apps/desktop/src/app/DesktopClerk.ts
+@@ -20,6 +20,7 @@ import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/rela
+ import * as ElectronApp from "../electron/ElectronApp.ts";
+ import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
+ import * as ElectronWindow from "../electron/ElectronWindow.ts";
++import * as DesktopSharedDataSwitch from "./DesktopSharedDataSwitch.ts";
+ import * as DesktopUserData from "./DesktopUserData.ts";
+ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+ import * as DesktopWebLinks from "./DesktopWebLinks.ts";
+@@ -110,6 +111,14 @@ export const make = Effect.gen(function* () {
+ 
+   // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.
+   if (!(yield* electronApp.requestSingleInstanceLock)) {
++    // T3 Code holds the lock of the shared data folder: offer to close it and relaunch in its place.
++    if (
++      yield* Effect.promise(() =>
++        DesktopSharedDataSwitch.offerSwitch(userDataPath, environment.platform),
++      )
++    ) {
++      return yield* Effect.never;
++    }
+     yield* electronApp.quit;
+     return yield* Effect.interrupt;
+   }
+diff --git a/apps/desktop/src/app/DesktopSharedDataSwitch.test.ts b/apps/desktop/src/app/DesktopSharedDataSwitch.test.ts
+new file mode 100644
+index 000000000..78e0e73d6
+--- /dev/null
++++ b/apps/desktop/src/app/DesktopSharedDataSwitch.test.ts
+@@ -0,0 +1,24 @@
++import { assert, describe, it } from "vite-plus/test";
++
++import { appBundleOf, pidFromSingletonLock } from "./DesktopSharedDataSwitch.ts";
++
++describe("DesktopSharedDataSwitch", () => {
++  it("reads the process id from a SingletonLock target", () => {
++    assert.equal(pidFromSingletonLock("host.local-75723"), 75723);
++    assert.equal(pidFromSingletonLock("host-with-dashes-12"), 12);
++    assert.equal(pidFromSingletonLock("host"), undefined);
++    assert.equal(pidFromSingletonLock("host-0"), undefined);
++  });
++
++  it("finds the app bundle of an executable", () => {
++    assert.equal(
++      appBundleOf("/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)\n"),
++      "/Applications/T3 Code (Beta).app",
++    );
++    assert.equal(
++      appBundleOf("/Applications/F3 Code.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper"),
++      "/Applications/F3 Code.app",
++    );
++    assert.equal(appBundleOf("/usr/local/bin/node"), undefined);
++  });
++});
+diff --git a/apps/desktop/src/app/DesktopSharedDataSwitch.ts b/apps/desktop/src/app/DesktopSharedDataSwitch.ts
+new file mode 100644
+index 000000000..a3cca0f3e
+--- /dev/null
++++ b/apps/desktop/src/app/DesktopSharedDataSwitch.ts
+@@ -0,0 +1,113 @@
++// @effect-diagnostics nodeBuiltinImport:off -- Runs before Electron is ready and before the runtime is built, like DesktopPreReadyFileSystem.
++// @effect-diagnostics globalTimers:off -- Polls for the other app to exit outside any Effect fiber.
++// F3 Code and T3 Code share one data folder, so only one of them can hold its single-instance lock.
++// When another app (T3 Code) holds it, F3 Code offers to close that app and start in its place,
++// instead of quitting without a word.
++import * as NodeChildProcess from "node:child_process";
++import * as NodeFS from "node:fs";
++import * as NodePath from "node:path";
++import * as Electron from "electron";
++
++const CLOSE_TIMEOUT_MS = 30_000;
++const POLL_INTERVAL_MS = 250;
++
++/** The process id in a Chromium SingletonLock link target ("<hostname>-<pid>"). */
++export function pidFromSingletonLock(target: string): number | undefined {
++  const match = /-(\d+)$/.exec(target);
++  const pid = match ? Number(match[1]) : Number.NaN;
++  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
++}
++
++/** The .app bundle an executable belongs to, or undefined outside a bundle. */
++export function appBundleOf(executablePath: string): string | undefined {
++  const match = /^(.*?\.app)\//.exec(executablePath.trim());
++  return match?.[1];
++}
++
++function lockHolderPid(userDataPath: string): number | undefined {
++  try {
++    return pidFromSingletonLock(NodeFS.readlinkSync(NodePath.join(userDataPath, "SingletonLock")));
++  } catch {
++    return undefined;
++  }
++}
++
++function executableOf(pid: number): string | undefined {
++  try {
++    const output = NodeChildProcess.execFileSync("/bin/ps", ["-o", "comm=", "-p", String(pid)], {
++      encoding: "utf8",
++      timeout: 5_000,
++    });
++    return output.trim() || undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++function isRunning(pid: number): boolean {
++  try {
++    process.kill(pid, 0);
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++async function waitUntilClosed(pid: number): Promise<boolean> {
++  for (let waited = 0; waited < CLOSE_TIMEOUT_MS; waited += POLL_INTERVAL_MS) {
++    if (!isRunning(pid)) return true;
++    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
++  }
++  return !isRunning(pid);
++}
++
++/**
++ * Called when the single-instance lock is taken. Returns true when F3 Code is relaunching in
++ * place of the other app; false when the caller should quit as usual (F3 Code itself is
++ * already running, the holder is unknown, or the user cancelled).
++ */
++export async function offerSwitch(
++  userDataPath: string,
++  platform: NodeJS.Platform,
++): Promise<boolean> {
++  if (platform !== "darwin") return false;
++  const pid = lockHolderPid(userDataPath);
++  if (pid === undefined || pid === process.pid) return false;
++  const holderBundle = appBundleOf(executableOf(pid) ?? "");
++  const ownBundle = appBundleOf(process.execPath);
++  if (holderBundle === undefined || ownBundle === undefined || holderBundle === ownBundle) {
++    return false;
++  }
++  const holderName = NodePath.basename(holderBundle, ".app");
++
++  await Electron.app.whenReady();
++  Electron.app.focus({ steal: true });
++  const { response } = await Electron.dialog.showMessageBox({
++    type: "question",
++    message: `${holderName} is open`,
++    detail: `F3 Code and ${holderName} share the same chats and settings, so only one of them can run at a time. Close ${holderName} and open F3 Code?`,
++    buttons: [`Close ${holderName} and open F3 Code`, "Cancel"],
++    defaultId: 0,
++    cancelId: 1,
++  });
++  if (response !== 0) return false;
++
++  try {
++    process.kill(pid, "SIGTERM");
++  } catch {
++    // Already gone.
++  }
++  if (!(await waitUntilClosed(pid))) {
++    Electron.app.focus({ steal: true });
++    await Electron.dialog.showMessageBox({
++      type: "warning",
++      message: `${holderName} did not close`,
++      detail: `Quit ${holderName} yourself, then open F3 Code again.`,
++      buttons: ["OK"],
++    });
++    return false;
++  }
++  Electron.app.relaunch();
++  Electron.app.exit(0);
++  return true;
++}

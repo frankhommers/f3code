@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 12:49:01 +0100
-Subject: [PATCH 5/5] feat(desktop): report when T3 Code has a newer version to
+Subject: [PATCH 5/6] feat(desktop): report when T3 Code has a newer version to
  build from
 
 F3 Code has no update feed of its own. Instead the updater compares with
@@ -19,13 +19,13 @@ package.json.
 ---
  apps/desktop/src/updates/DesktopUpdates.ts    | 83 +++++++++++++++++
  .../src/updates/UpstreamVersionCheck.test.ts  | 49 ++++++++++
- .../src/updates/UpstreamVersionCheck.ts       | 92 +++++++++++++++++++
+ .../src/updates/UpstreamVersionCheck.ts       | 93 +++++++++++++++++++
  .../src/window/DesktopApplicationMenu.ts      | 27 +++++-
  .../web/src/components/desktopUpdate.logic.ts |  5 +
  .../components/sidebar/SidebarUpdatePill.tsx  |  6 ++
  packages/contracts/src/ipc.ts                 |  5 +
  scripts/build-desktop-artifact.ts             |  6 ++
- 8 files changed, 268 insertions(+), 5 deletions(-)
+ 8 files changed, 269 insertions(+), 5 deletions(-)
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.test.ts
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.ts
 
@@ -208,10 +208,10 @@ index 000000000..b95527353
 +});
 diff --git a/apps/desktop/src/updates/UpstreamVersionCheck.ts b/apps/desktop/src/updates/UpstreamVersionCheck.ts
 new file mode 100644
-index 000000000..62b6f61c0
+index 000000000..69b8f926d
 --- /dev/null
 +++ b/apps/desktop/src/updates/UpstreamVersionCheck.ts
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +/**
 + * F3 Code is T3 Code with patches and has no update feed of its own. This check reports
 + * when T3 Code has a newer version than the one F3 Code was built from, so you know
@@ -283,7 +283,8 @@ index 000000000..62b6f61c0
 +  const response = yield* client.execute(
 +    HttpClientRequest.get(`https://api.github.com/repos/${UPSTREAM_REPOSITORY}/releases`, {
 +      urlParams: { per_page: "50" },
-+      headers: { Accept: "application/vnd.github+json" },
++      // GitHub answers 403 to requests without a User-Agent, and Electron sends none.
++      headers: { Accept: "application/vnd.github+json", "User-Agent": "F3-Code" },
 +    }),
 +  );
 +  const releases = yield* HttpClientResponse.schemaBodyJson(UpstreamReleases)(
