@@ -14,7 +14,7 @@ there to leave a patch out.
 | --- | --- |
 | `0001-…guest-links…` | Settings > Labs > Guest link address: guest links on your own host (behind your own HTTPS reverse proxy) instead of T3 Connect. |
 | `0002-…wider-model-picker…` | The model list is 560 px wide instead of 360 px, so long model names fit. |
-| `0003-…no-product-analytics` | No product analytics: nothing is recorded or sent, and the ingest key and host are gone. OTLP export still goes only where you configure it. |
+| `0003-…no-product-analytics` | No product analytics: nothing is recorded or sent, and the ingest key and host are gone. The Labs setting "Agent feedback" (reports to the T3 team) is gone too. OTLP export still goes only where you configure it. |
 | `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `tools.franks.f3code`. |
 | `0005-…report-when-T3-Code-has-a-newer-version…` | F3 Code has no update feed. 15 seconds after startup and every 4 hours it asks GitHub for the newest T3 Code tag on the channel it was built from; when that is newer, the update pill says F3 Code needs a new build and links to the T3 release notes. |
 | `0006-…offer-to-switch-when-T3-Code-is-already-open` | F3 Code and T3 Code share one data folder, so only one can run. When T3 Code is open, F3 Code asks to close it and starts in its place instead of quitting without a word. |

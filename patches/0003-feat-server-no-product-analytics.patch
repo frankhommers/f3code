@@ -8,8 +8,10 @@ nothing, and the built-in ingest key and host are removed. OTLP traces
 and metrics still go only to the endpoint you configure.
 ---
  apps/server/src/server.ts                     |  2 +-
- apps/server/src/telemetry/AnalyticsService.ts | 16 ++++++++++++++--
- 2 files changed, 15 insertions(+), 3 deletions(-)
+ apps/server/src/telemetry/AnalyticsService.ts | 16 +++-
+ .../components/settings/LabsSettingsPanel.tsx | 77 +------------------
+ .../src/components/settings/settingsSearch.ts | 10 ---
+ 4 files changed, 16 insertions(+), 89 deletions(-)
 
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
 index e431ee0c3..5df79a8e1 100644
@@ -57,3 +59,130 @@ index fda1e240e..cb7850960 100644
 +    recordOwners: Effect.fn("AnalyticsService.recordOwners")(function* () {}),
 +  }),
 +);
+diff --git a/apps/web/src/components/settings/LabsSettingsPanel.tsx b/apps/web/src/components/settings/LabsSettingsPanel.tsx
+index 9a969e682..9465c448c 100644
+--- a/apps/web/src/components/settings/LabsSettingsPanel.tsx
++++ b/apps/web/src/components/settings/LabsSettingsPanel.tsx
+@@ -3,7 +3,6 @@ import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels
+ import { useAuth } from "@clerk/react";
+ import { Link } from "@tanstack/react-router";
+ import {
+-  AgentFeedbackMode,
+   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+   GUEST_LINK_HOST_MAX_LENGTH,
+   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+@@ -52,7 +51,6 @@ export function LabsSettingsPanel() {
+         <McpGatewayRow />
+         <SimlockHostsRow />
+         <FastWorktreeCheckoutRow />
+-        <AgentFeedbackRow />
+       </SettingsSection>
+     </SettingsPageContainer>
+   );
+@@ -214,9 +212,7 @@ function GuestLinkAddressRow() {
+           size="sm"
+           className="w-full sm:w-56"
+           aria-label={"Guest link address"}
+-          placeholder={
+-            mixed ? "Mixed" : "T3 Connect"
+-          }
++          placeholder={mixed ? "Mixed" : "T3 Connect"}
+           autoCapitalize="none"
+           spellCheck={false}
+           maxLength={GUEST_LINK_HOST_MAX_LENGTH}
+@@ -470,74 +466,3 @@ function FastWorktreeCheckoutRow() {
+     />
+   );
+ }
+-
+-/** Shows only when every machine in scope honors it; older servers drop the setting. */
+-const AGENT_FEEDBACK_MODES = AgentFeedbackMode.literals;
+-const AGENT_FEEDBACK_MODE_LABELS: Record<AgentFeedbackMode, string> = {
+-  off: msg("Off"),
+-  "on-request": msg("When I ask"),
+-  auto: msg("Automatic"),
+-};
+-const AGENT_FEEDBACK_MODE_DESCRIPTIONS: Record<AgentFeedbackMode, string> = {
+-  off: msg("Agents send no feedback to the T3 team."),
+-  "on-request": msg(
+-    "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve.",
+-  ),
+-  auto: msg(
+-    "Agents also report T3 Code problems they hit on their own, such as a T3 tool that failed.",
+-  ),
+-};
+-
+-function AgentFeedbackRow() {
+-  const searchableSetting = useSearchableSetting();
+-  const { scope, connectedEnvironments } = useSettingsScope();
+-  const settings = useScopedSettings();
+-  const updateSettings = useUpdateScopedSettings();
+-  const gt = useGT();
+-  const m = useMessages();
+-  const mixed = useScopedSettingsMixed(["agentFeedback"]);
+-  if (
+-    scope.kind === "project" ||
+-    scope.kind === "checkout" ||
+-    connectedEnvironments.length === 0 ||
+-    connectedEnvironments.some(
+-      (environment) => environment.serverConfig?.environment.capabilities.agentFeedback !== true,
+-    )
+-  )
+-    return null;
+-  return (
+-    <SettingsRow
+-      serverScoped
+-      {...searchableSetting("agent-feedback")}
+-      settingKeys={["agentFeedback"]}
+-      description={
+-        mixed
+-          ? gt`The selected machines use different agent feedback modes.`
+-          : m(AGENT_FEEDBACK_MODE_DESCRIPTIONS[settings.agentFeedback.mode])
+-      }
+-      control={
+-        <Select
+-          value={mixed ? null : settings.agentFeedback.mode}
+-          onValueChange={(mode) => {
+-            if (mode !== null) updateSettings({ agentFeedback: { mode } });
+-          }}
+-        >
+-          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Agent feedback`}>
+-            <SelectValue>
+-              {(mode: AgentFeedbackMode | null) =>
+-                mode === null ? gt`Mixed` : m(AGENT_FEEDBACK_MODE_LABELS[mode])
+-              }
+-            </SelectValue>
+-          </SelectTrigger>
+-          <SelectPopup align="end" alignItemWithTrigger={false}>
+-            {AGENT_FEEDBACK_MODES.map((mode) => (
+-              <SelectItem key={mode} hideIndicator value={mode}>
+-                {m(AGENT_FEEDBACK_MODE_LABELS[mode])}
+-              </SelectItem>
+-            ))}
+-          </SelectPopup>
+-        </Select>
+-      }
+-    />
+-  );
+-}
+diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
+index 22b782453..191b760e5 100644
+--- a/apps/web/src/components/settings/settingsSearch.ts
++++ b/apps/web/src/components/settings/settingsSearch.ts
+@@ -1090,16 +1090,6 @@ const SETTINGS_SEARCH_ITEMS = [
+       msg("Top Span Names"),
+     ],
+   },
+-  {
+-    id: "agent-feedback",
+-    title: msg("Agent feedback"),
+-    to: "/settings/labs",
+-    scope: "environment-defaults",
+-    agentFeedbackOnly: true,
+-    searchTerms: [
+-      msg("report bug problem t3 team send feedback agents tools automatic when i ask"),
+-    ],
+-  },
+   {
+     id: "open-source-licenses",
+     title: msg("Open source licenses"),
