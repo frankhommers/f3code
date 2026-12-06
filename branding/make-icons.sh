@@ -44,7 +44,8 @@ mac_svg() {
   echo '</svg>'
 }
 
-# Web, Linux and Windows: a full-bleed rounded square. iOS: a full square (the system masks it).
+# Web, Linux, Windows and the splash logo (apple-touch-icon): a full-bleed rounded square, as T3 Code ships them.
+# The iOS app icon: a full square (the system masks it).
 bleed_svg() {
   local size="$1" radius="$2"
   echo "<svg width=\"$size\" height=\"$size\" viewBox=\"0 0 $size $size\" xmlns=\"http://www.w3.org/2000/svg\">"
@@ -73,7 +74,7 @@ for brand in prod nightly; do
   render rounded 1024 "$dir/$uni.png"
   render rounded 512 "$dir/$web-icon-512x512.png"
   render rounded 192 "$dir/$web-icon-192x192.png"
-  render square 180 "$dir/$web-apple-touch-180.png"
+  render rounded 180 "$dir/$web-apple-touch-180.png"
   render rounded 32 "$dir/$web-favicon-32x32.png"
   render rounded 16 "$dir/$web-favicon-16x16.png"
   ico "$dir/$web-favicon.ico"
@@ -83,7 +84,7 @@ done
 public="$OUT/apps/web/public"
 render rounded 512 "$public/icon-512x512.png"
 render rounded 192 "$public/icon-192x192.png"
-render square 180 "$public/apple-touch-icon.png"
+render rounded 180 "$public/apple-touch-icon.png"
 render rounded 32 "$public/favicon-32x32.png"
 render rounded 16 "$public/favicon-16x16.png"
 ico "$public/favicon.ico"
