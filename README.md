@@ -29,8 +29,11 @@ settings or in a separate file.
 
 - copies the F3 icons from `branding/overlay` over T3's icons (app icon, favicons, web icons);
 - turns the T of the T3 mark into an F (sidebar wordmark and icon sources);
-- renames "T3 Code" to "F3 Code" in the text of the web app and the desktop windows. Lines that
-  already say F3 Code, data folder names and the `t3` command marker stay as they are.
+- renames "T3 Code" to "F3 Code" in the text of the web app, the desktop windows, the page title and
+  the messages of the server and shared packages. Lines that already say F3 Code, data folder names,
+  the `t3` command marker and the name F3 Code gives itself towards other programs (MCP, OAuth, ACP
+  and Codex client names, git author) stay as they are, and so do the t3.json schema, policy
+  templates and themes.
 
 `branding/make-icons.sh` renders the icons from `branding/mark-paths.env` (needs `rsvg-convert` and
 ImageMagick). Set `F3_SKIP_REBRAND=1` to apply only the patches, for example to change one.
