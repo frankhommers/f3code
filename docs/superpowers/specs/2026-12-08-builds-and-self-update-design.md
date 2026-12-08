@@ -38,7 +38,8 @@ Homebrew tap for the first install, and an update pill that says plainly where t
 - Repository: `frankhommers/f3code` (public, so macOS runners are free). Tap:
   `frankhommers/homebrew-tap`.
 - Everything stays in the patch series; a new patch `0007-…f3-code-updates-itself…` holds the
-  app side. Patch 0005 (upstream check) is folded into it or extended; the builder decides.
+  app side. Patch 0005 (upstream check) is folded into it or extended, and patch 0006 grows its Windows and
+  Linux side; the builder decides how.
 - The app is ad-hoc signed on macOS, as now.
 
 ## Approaches considered
@@ -72,15 +73,14 @@ becomes the workflow run number: `0.1.15-preview.20261208.12`. Newer build means
 - `build` matrix: mac arm64 (`macos-latest`), mac x64 (`macos-15-intel`), windows x64
   (`windows-latest`, nsis), linux x64 (`ubuntu-latest`, AppImage). Each runs the telemetry check
   on its own output.
-- `publish` job: writes `f3-release.json`, creates the release, closes a matching open
-  `build-failed` issue, and updates the cask in the tap (needs a token secret `TAP_TOKEN` with write access to
+- `publish` job: writes `f3-release.json`, creates the release, and updates the cask in the tap (needs a token secret `TAP_TOKEN` with write access to
   `frankhommers/homebrew-tap`; Frank creates it).
 
 ### In the app
 
 One check 15 seconds after startup, every 4 hours, and from "Check for Updates…" in the menu.
 It reads three things from GitHub: the newest T3 Code release, the newest F3 Code release (with
-its `f3-release.json`), and whether a `build-failed` issue is open.
+its `f3-release.json`), and the newest workflow run for the newest T3 tag.
 
 **Pill**, newest first:
 
@@ -88,7 +88,7 @@ its `f3-release.json`), and whether a `build-failed` issue is open.
 | --- | --- | --- |
 | F3 build newer than this one | "F3 Code 0.1.15 is ready" (or "F3 Code update ready" when only the patches changed) | Download, then "Restart to update" |
 | T3 newer, F3 build for it not there yet | "T3 Code 0.1.15 is out, F3 Code follows" | Opens the T3 release notes |
-| T3 newer, open `build-failed` issue for it | "T3 Code 0.1.15 is out, F3 Code build failed" | Opens the issue |
+| T3 newer, newest run for it failed | "T3 Code 0.1.15 is out, F3 Code build failed" | Opens the run |
 | Nothing new | no pill | |
 
 The pill takes precedence over T3's "update everything" mode, as now.
@@ -114,14 +114,17 @@ quarantine flag so macOS does not call the unsigned app damaged.
 - **Windows and Linux are like the Mac**: F3 Code installs next to T3 Code (own install folder,
   own uninstaller, own executable name `f3code`, own `.desktop` file and `StartupWMClass`) and
   shares T3 Code's data. The `t3code://` link handler goes to whichever app registered last, as
-  on the Mac. The "close T3 Code and open F3 Code" offer (patch 0006) stays Mac-only for now.
-  Linux ships only the AppImage, no `.deb`.
+  on the Mac. Linux ships only the AppImage, no `.deb`.
+- **The switch offer works on every platform** (Frank: Mac-only is not acceptable). Patch 0006
+  learns to find the other app on Linux (the `SingletonLock` link holds the pid, as on the Mac;
+  `/proc/<pid>/exe` gives its executable) and on Windows (the lock holds no pid there, so look
+  for a running T3 Code process by executable name and close it gracefully with `taskkill`
+  without `/F`).
 - **All or nothing**: a release is published only when every platform built. The app never
   sees a release without its own platform.
-- **Every failure opens an issue**: a patch that does not apply, a failing test, a failed build
-  or telemetry check each open (or keep open) one issue titled
-  "F3 Code build failed for vX.Y.Z" with label `build-failed`; the next successful build for that
-  tag closes it. The app shows "build failed" when such an issue is open for the newest T3 tag.
+- **No issues** (Frank does not need them; GitHub already mails the owner about a failed run).
+  Each run is named "F3 Code for vX.Y.Z" (`run-name`). The app reads the newest run with that
+  name from the public Actions API: failed means "build failed", with a link to the run.
 - **Hand-started builds of an older or nightly tag** are published as GitHub pre-releases; the
   app only looks at normal releases.
 - **Version date** is the build date, not the T3 release date.
