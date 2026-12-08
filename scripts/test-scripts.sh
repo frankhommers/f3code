@@ -41,4 +41,19 @@ if command -v ruby >/dev/null; then
   check "cask is valid Ruby" "Syntax OK" "$(ruby -c "$cask" 2>&1)"
 fi
 
+# should-build.sh <event> <force> <tag> <release tags> <runs json> <tag published at> <sha>
+runs='[{"conclusion":"failure","headSha":"abc","createdAt":"2026-12-08T11:17:00Z"},
+       {"conclusion":"success","headSha":"old","createdAt":"2026-12-08T02:17:00Z"}]'
+sb() { "$ROOT/scripts/should-build.sh" "$@"; }
+check "build a tag without release" true "$(sb schedule false v0.1.15 "f3-0.1.14-3" '[]' 2026-12-08T03:12:50Z abc)"
+check "skip a tag with a release" false "$(sb schedule false v0.1.15 "f3-0.1.15-5" '[]' 2026-12-08T03:12:50Z abc)"
+check "skip a tag whose build failed on this commit" false \
+  "$(sb schedule false v0.1.15 "f3-0.1.14-3" "$runs" 2026-12-08T03:12:50Z abc)"
+check "retry after a new commit" true "$(sb schedule false v0.1.15 "f3-0.1.14-3" "$runs" 2026-12-08T03:12:50Z def)"
+check "a failure before the release does not count" true \
+  "$(sb schedule false v0.1.16 "f3-0.1.15-5" "$runs" 2026-12-08T12:00:00Z abc)"
+check "push always builds" true "$(sb push false v0.1.15 "f3-0.1.15-5" "$runs" 2026-12-08T03:12:50Z abc)"
+check "force always builds" true \
+  "$(sb workflow_dispatch true v0.1.15 "f3-0.1.15-5" "$runs" 2026-12-08T03:12:50Z abc)"
+
 [ "$failures" -eq 0 ] && echo ok || exit 1

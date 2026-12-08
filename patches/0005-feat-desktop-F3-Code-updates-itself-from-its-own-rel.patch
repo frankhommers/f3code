@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 12:49:01 +0100
-Subject: [PATCH 5/6] feat(desktop): F3 Code updates itself from its own
+Subject: [PATCH 5/7] feat(desktop): F3 Code updates itself from its own
  releases
 
 F3 Code has no update feed. Instead, 15 seconds after startup, every
@@ -26,11 +26,11 @@ AppImage) opens the release page instead.
 The build records its T3 Code tag from F3_UPSTREAM_TAG in the packaged
 package.json.
 ---
- apps/desktop/src/updates/DesktopUpdates.ts    | 219 +++++++++++++++-
- .../src/updates/F3ReleaseCheck.test.ts        | 174 +++++++++++++
- apps/desktop/src/updates/F3ReleaseCheck.ts    | 234 ++++++++++++++++++
- .../desktop/src/updates/F3SelfInstall.test.ts |  90 +++++++
- apps/desktop/src/updates/F3SelfInstall.ts     | 199 +++++++++++++++
+ apps/desktop/src/updates/DesktopUpdates.ts    | 223 ++++++++++++++++-
+ .../src/updates/F3ReleaseCheck.test.ts        | 231 +++++++++++++++++
+ apps/desktop/src/updates/F3ReleaseCheck.ts    | 235 ++++++++++++++++++
+ .../desktop/src/updates/F3SelfInstall.test.ts | 194 +++++++++++++++
+ apps/desktop/src/updates/F3SelfInstall.ts     | 214 ++++++++++++++++
  .../src/updates/UpstreamVersionCheck.test.ts  |  36 +++
  .../src/updates/UpstreamVersionCheck.ts       |  49 ++++
  .../src/window/DesktopApplicationMenu.ts      |  51 +++-
@@ -39,7 +39,7 @@ package.json.
  .../components/sidebar/SidebarUpdatePill.tsx  |  13 +-
  packages/contracts/src/ipc.ts                 |  37 +++
  scripts/build-desktop-artifact.ts             |   6 +
- 13 files changed, 1187 insertions(+), 8 deletions(-)
+ 13 files changed, 1368 insertions(+), 8 deletions(-)
  create mode 100644 apps/desktop/src/updates/F3ReleaseCheck.test.ts
  create mode 100644 apps/desktop/src/updates/F3ReleaseCheck.ts
  create mode 100644 apps/desktop/src/updates/F3SelfInstall.test.ts
@@ -48,7 +48,7 @@ package.json.
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.ts
 
 diff --git a/apps/desktop/src/updates/DesktopUpdates.ts b/apps/desktop/src/updates/DesktopUpdates.ts
-index 5482c2bba..99d6780ed 100644
+index 5482c2bba..09478f981 100644
 --- a/apps/desktop/src/updates/DesktopUpdates.ts
 +++ b/apps/desktop/src/updates/DesktopUpdates.ts
 @@ -41,6 +41,12 @@ import * as IpcChannels from "../ipc/channels.ts";
@@ -64,7 +64,7 @@ index 5482c2bba..99d6780ed 100644
  import {
    normalizeDesktopUpdateReleaseNotes,
    releaseNotesOfOfferedVersion,
-@@ -439,6 +445,111 @@ export const make = Effect.gen(function* () {
+@@ -439,6 +445,115 @@ export const make = Effect.gen(function* () {
    const stateChanges = yield* PubSub.sliding<DesktopUpdateState>(16);
    // Serialize writes and publishes against subscription so snapshots cannot overlap the first change.
    const stateMutex = yield* Semaphore.make(1);
@@ -86,6 +86,10 @@ index 5482c2bba..99d6780ed 100644
 +    const update = offered.f3Update;
 +    const httpClient = yield* Ref.get(f3HttpClientRef);
 +    if (update === undefined || update.kind === "none") return Option.none();
++    // One download at a time: a second click while it runs changes nothing.
++    if (offered.status === "downloading") {
++      return Option.some({ accepted: false, completed: false, state: offered });
++    }
 +    if (
 +      update.kind !== "ready" ||
 +      Option.isNone(httpClient) ||
@@ -176,7 +180,7 @@ index 5482c2bba..99d6780ed 100644
  
    const emitState = Ref.get(updateStateRef).pipe(
      Effect.flatMap((state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state)),
-@@ -1415,6 +1526,91 @@ export const make = Effect.gen(function* () {
+@@ -1415,6 +1530,91 @@ export const make = Effect.gen(function* () {
          ),
        );
        if (Option.isSome(disabledReason)) {
@@ -268,7 +272,7 @@ index 5482c2bba..99d6780ed 100644
          return;
        }
        yield* Ref.set(updaterConfiguredRef, true);
-@@ -1530,6 +1726,10 @@ export const make = Effect.gen(function* () {
+@@ -1530,6 +1730,10 @@ export const make = Effect.gen(function* () {
      ) {
        yield* Effect.annotateCurrentSpan({ reason });
        if (!(yield* Ref.get(updaterConfiguredRef))) {
@@ -279,7 +283,7 @@ index 5482c2bba..99d6780ed 100644
          return {
            checked: false,
            state: yield* Ref.get(updateStateRef),
-@@ -1542,6 +1742,8 @@ export const make = Effect.gen(function* () {
+@@ -1542,6 +1746,8 @@ export const make = Effect.gen(function* () {
        };
      }),
      download: Effect.gen(function* () {
@@ -288,7 +292,7 @@ index 5482c2bba..99d6780ed 100644
        const result = yield* downloadAvailableUpdate(true);
        return {
          accepted: result.accepted,
-@@ -1549,11 +1751,24 @@ export const make = Effect.gen(function* () {
+@@ -1549,11 +1755,24 @@ export const make = Effect.gen(function* () {
          state: yield* Ref.get(updateStateRef),
        };
      }).pipe(Effect.withSpan("desktop.updates.download")),
@@ -317,13 +321,16 @@ index 5482c2bba..99d6780ed 100644
  });
 diff --git a/apps/desktop/src/updates/F3ReleaseCheck.test.ts b/apps/desktop/src/updates/F3ReleaseCheck.test.ts
 new file mode 100644
-index 000000000..d99de627d
+index 000000000..d05cca242
 --- /dev/null
 +++ b/apps/desktop/src/updates/F3ReleaseCheck.test.ts
-@@ -0,0 +1,174 @@
-+import { assert, describe, it } from "vite-plus/test";
+@@ -0,0 +1,231 @@
++import { assert, describe, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import { HttpClient, HttpClientResponse } from "effect/http";
 +
 +import {
++  checkF3Once,
 +  decideF3Update,
 +  pickRunForUpstream,
 +  platformKeyOf,
@@ -495,12 +502,66 @@ index 000000000..d99de627d
 +    assert.equal(platformKeyOf("freebsd", "x64"), undefined);
 +  });
 +});
++
++describe("checkF3Once", () => {
++  const json = (body: unknown) =>
++    new Response(JSON.stringify(body), {
++      status: 200,
++      headers: { "content-type": "application/json" },
++    });
++  // Answers like GitHub: the manifest download redirects to the asset host.
++  const github = HttpClient.make((request) => {
++    const url = request.url;
++    const respond = (response: Response) =>
++      Effect.succeed(HttpClientResponse.fromWeb(request, response));
++    if (url.startsWith("https://api.github.com/repos/pingdotgg/t3code/releases")) {
++      return respond(json([{ tag_name: "v0.1.15", published_at: "2026-12-08T03:12:50Z" }]));
++    }
++    if (url.startsWith("https://api.github.com/repos/frankhommers/f3code/releases/latest")) {
++      return respond(
++        json({
++          html_url: RELEASE_URL,
++          assets: [
++            { name: ZIP, browser_download_url: ZIP_URL },
++            {
++              name: "f3-release.json",
++              browser_download_url: `${RELEASE_URL}/f3-release.json`,
++            },
++          ],
++        }),
++      );
++    }
++    if (url.startsWith(`${RELEASE_URL}/f3-release.json`)) {
++      return respond(
++        new Response(null, {
++          status: 302,
++          headers: { location: "https://release-assets.githubusercontent.com/manifest" },
++        }),
++      );
++    }
++    if (url.startsWith("https://release-assets.githubusercontent.com/manifest")) {
++      return respond(json(manifest("0.1.15-preview.20261208.12", "v0.1.15")));
++    }
++    return respond(json({ workflow_runs: [] }));
++  });
++
++  it.effect("reads the manifest behind GitHub's redirect and offers the build", () =>
++    Effect.gen(function* () {
++      const decision = yield* checkF3Once({
++        currentVersion: "0.1.15-preview.20261208.0",
++        builtFrom: "v0.1.15",
++        platformKey: "mac-arm64",
++      }).pipe(Effect.provideService(HttpClient.HttpClient, github));
++      assert.equal(decision.kind, "ready");
++    }),
++  );
++});
 diff --git a/apps/desktop/src/updates/F3ReleaseCheck.ts b/apps/desktop/src/updates/F3ReleaseCheck.ts
 new file mode 100644
-index 000000000..c25aea459
+index 000000000..523d91326
 --- /dev/null
 +++ b/apps/desktop/src/updates/F3ReleaseCheck.ts
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,235 @@
 +/**
 + * F3 Code updates itself from the releases of its own repository. One check reads three things
 + * from GitHub, without sending anything else: the newest T3 Code release, the newest F3 Code
@@ -663,7 +724,7 @@ index 000000000..c25aea459
 +  schema: S,
 +  urlParams: Record<string, string> = {},
 +) {
-+  const client = yield* HttpClient.HttpClient;
++  const client = HttpClient.followRedirects(yield* HttpClient.HttpClient, 5);
 +  const response = yield* client.execute(
 +    HttpClientRequest.get(url, { urlParams, headers: HEADERS }),
 +  );
@@ -673,7 +734,8 @@ index 000000000..c25aea459
 +});
 +
 +const getUnknownJson = Effect.fn("F3ReleaseCheck.getUnknownJson")(function* (url: string) {
-+  const client = yield* HttpClient.HttpClient;
++  // Release assets answer with a 302 to GitHub's asset host.
++  const client = HttpClient.followRedirects(yield* HttpClient.HttpClient, 5);
 +  const response = yield* client.execute(
 +    HttpClientRequest.get(url, { headers: { "User-Agent": "F3-Code" } }),
 +  );
@@ -737,10 +799,10 @@ index 000000000..c25aea459
 +);
 diff --git a/apps/desktop/src/updates/F3SelfInstall.test.ts b/apps/desktop/src/updates/F3SelfInstall.test.ts
 new file mode 100644
-index 000000000..9671d5b00
+index 000000000..910cf523b
 --- /dev/null
 +++ b/apps/desktop/src/updates/F3SelfInstall.test.ts
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,194 @@
 +// @effect-diagnostics nodeBuiltinImport:off -- The test checks real files in the temp folder.
 +import * as NodeCrypto from "node:crypto";
 +import * as NodeFS from "node:fs";
@@ -751,7 +813,8 @@ index 000000000..9671d5b00
 +import * as Effect from "effect/Effect";
 +import { HttpClient, HttpClientResponse } from "effect/http";
 +
-+import { canSelfInstall, download } from "./F3SelfInstall.ts";
++import { canSelfInstall, download, MAC_SWAP_SCRIPT } from "./F3SelfInstall.ts";
++import * as NodeChildProcess from "node:child_process";
 +
 +const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 +
@@ -813,6 +876,44 @@ index 000000000..9671d5b00
 +    }),
 +  );
 +
++  // GitHub serves release assets through a 302 to its asset host.
++  it.effect("follows GitHub's redirect to the asset host", () =>
++    Effect.gen(function* () {
++      const redirecting = HttpClient.make((request) =>
++        Effect.succeed(
++          HttpClientResponse.fromWeb(
++            request,
++            request.url.includes("release-assets")
++              ? new Response("zip bytes", { status: 200 })
++              : new Response(null, {
++                  status: 302,
++                  headers: { location: "https://release-assets.githubusercontent.com/x" },
++                }),
++          ),
++        ),
++      );
++      const path = yield* download(asset("zip bytes")).pipe(
++        Effect.provideService(HttpClient.HttpClient, redirecting),
++      );
++      assert.equal(NodeFS.readFileSync(path, "utf8"), "zip bytes");
++    }),
++  );
++
++  it.live("gives up on a download that stalls", () =>
++    Effect.gen(function* () {
++      const stalling = HttpClient.make((request) =>
++        Effect.succeed(
++          HttpClientResponse.fromWeb(request, new Response(new ReadableStream({ start() {} }))),
++        ),
++      );
++      const error = yield* download(asset("zip bytes"), { timeout: "50 millis" }).pipe(
++        Effect.provideService(HttpClient.HttpClient, stalling),
++        Effect.flip,
++      );
++      assert.equal(error._tag, "TimeoutError");
++    }),
++  );
++
 +  it.effect("fails on a sha256 mismatch and leaves no file behind", () =>
 +    Effect.gen(function* () {
 +      const expected = asset("zip bytes");
@@ -831,12 +932,77 @@ index 000000000..9671d5b00
 +    }),
 +  );
 +});
++
++// The swap runs in a launchd job after F3 Code quits; `open` and `launchctl` are stubbed here.
++describe("macOS swap script", () => {
++  const setup = () => {
++    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "f3-swap-test-"));
++    const bin = NodePath.join(root, "bin");
++    NodeFS.mkdirSync(bin);
++    const log = NodePath.join(root, "calls.log");
++    for (const command of ["open", "launchctl"]) {
++      NodeFS.writeFileSync(
++        NodePath.join(bin, command),
++        `#!/bin/bash\necho "${command} $*" >>"${log}"\n`,
++        { mode: 0o755 },
++      );
++    }
++    const app = NodePath.join(root, "F3 Code.app");
++    const stage = NodePath.join(root, ".F3 Code update");
++    const next = NodePath.join(stage, "F3 Code.app");
++    NodeFS.mkdirSync(app);
++    NodeFS.writeFileSync(NodePath.join(app, "version"), "old");
++    NodeFS.mkdirSync(next, { recursive: true });
++    NodeFS.writeFileSync(NodePath.join(next, "version"), "new");
++    const script = NodePath.join(root, "swap.sh");
++    NodeFS.writeFileSync(script, MAC_SWAP_SCRIPT, { mode: 0o755 });
++    const run = (pid: number, ticks = "4") =>
++      NodeChildProcess.execFileSync("/bin/bash", [script, String(pid), app, next, stage], {
++        env: { PATH: `${bin}:/usr/bin:/bin`, F3_SWAP_WAIT_TICKS: ticks },
++        encoding: "utf8",
++      });
++    const calls = () => (NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8") : "");
++    return { root, app, next, stage, run, calls };
++  };
++  const exitedPid = () => {
++    const child = NodeChildProcess.spawnSync("/usr/bin/true");
++    return child.pid ?? 999_999;
++  };
++
++  it("swaps the app once F3 Code has exited and opens it", () => {
++    const { app, stage, run, calls } = setup();
++    run(exitedPid());
++    assert.equal(NodeFS.readFileSync(NodePath.join(app, "version"), "utf8"), "new");
++    assert.isFalse(NodeFS.existsSync(stage));
++    assert.include(calls(), `open ${app}`);
++  });
++
++  it("keeps the old app when the new one cannot be moved in", () => {
++    const { app, next, stage, run, calls } = setup();
++    NodeFS.rmSync(next, { recursive: true });
++    run(exitedPid());
++    assert.equal(NodeFS.readFileSync(NodePath.join(app, "version"), "utf8"), "old");
++    assert.isFalse(NodeFS.existsSync(stage));
++    assert.include(calls(), `open ${app}`);
++  });
++
++  it("stops an F3 Code that does not exit, then swaps", async () => {
++    const { app, run } = setup();
++    const stuck = NodeChildProcess.spawn("/bin/sleep", ["30"], { stdio: "ignore" });
++    const exited = new Promise<NodeJS.Signals | null>((resolve) =>
++      stuck.once("exit", (_code, signal) => resolve(signal)),
++    );
++    run(stuck.pid ?? 0, "2");
++    assert.equal(await exited, "SIGKILL");
++    assert.equal(NodeFS.readFileSync(NodePath.join(app, "version"), "utf8"), "new");
++  });
++});
 diff --git a/apps/desktop/src/updates/F3SelfInstall.ts b/apps/desktop/src/updates/F3SelfInstall.ts
 new file mode 100644
-index 000000000..81cea8eb1
+index 000000000..113f6c69c
 --- /dev/null
 +++ b/apps/desktop/src/updates/F3SelfInstall.ts
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,214 @@
 +// @effect-diagnostics nodeBuiltinImport:off -- Swaps the app on disk and hands the swap to a process that outlives this one.
 +/**
 + * Downloads an F3 Code release asset, checks its sha256, and hands the swap to a helper that
@@ -849,6 +1015,7 @@ index 000000000..81cea8eb1
 +import * as NodeOS from "node:os";
 +import * as NodePath from "node:path";
 +
++import * as Duration from "effect/Duration";
 +import * as Effect from "effect/Effect";
 +import * as Schema from "effect/Schema";
 +import * as Stream from "effect/Stream";
@@ -907,8 +1074,15 @@ index 000000000..81cea8eb1
 +}
 +
 +/** Streams the asset to a new temp folder and returns its path once the sha256 matches. */
-+export const download = Effect.fn("F3SelfInstall.download")(function* (asset: F3Asset) {
-+  const client = yield* HttpClient.HttpClient;
++/** A download that takes longer than this has stalled; the pill then offers a retry. */
++const DOWNLOAD_TIMEOUT: Duration.Input = "30 minutes";
++
++export const download = Effect.fn("F3SelfInstall.download")(function* (
++  asset: F3Asset,
++  options?: { readonly timeout?: Duration.Input },
++) {
++  // Release assets answer with a 302 to GitHub's asset host.
++  const client = HttpClient.followRedirects(yield* HttpClient.HttpClient, 5);
 +  const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "f3-update-"));
 +  const path = NodePath.join(directory, asset.name);
 +  const hash = NodeCrypto.createHash("sha256");
@@ -937,22 +1111,29 @@ index 000000000..81cea8eb1
 +      return yield* new ChecksumMismatch({ assetName: asset.name, expected: asset.sha256, actual });
 +    }
 +    return path;
-+  }).pipe(Effect.tapError(() => removeDirectory));
++  }).pipe(
++    Effect.timeout(options?.timeout ?? DOWNLOAD_TIMEOUT),
++    Effect.tapError(() => removeDirectory),
++  );
 +});
 +
 +const run = (command: string, args: ReadonlyArray<string>) =>
 +  NodeChildProcess.execFileSync(command, [...args], { encoding: "utf8", timeout: 120_000 });
 +
-+// Waits for F3 Code to exit, swaps the bundle (restoring the old one when the swap fails) and
-+// opens the app again. Arguments: pid, app bundle, new app bundle, staging folder.
-+const MAC_SWAP_SCRIPT = `#!/bin/bash
++// Waits for F3 Code to exit (stopping it after a minute), swaps the bundle, and opens the app
++// again. When the new bundle cannot be moved in, the old one goes back; the staging folder is
++// removed only when an app is in place. Arguments: pid, app bundle, new app bundle, staging folder.
++export const MAC_SWAP_SCRIPT = `#!/bin/bash
 +PID="$1"; APP="$2"; NEW="$3"; STAGE="$4"
-+for _ in $(seq 1 240); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
-+if kill -0 "$PID" 2>/dev/null; then rm -rf "$STAGE"; launchctl remove ${MAC_UPDATE_JOB}; exit 1; fi
-+if mv "$APP" "$STAGE/previous.app"; then
-+  mv "$NEW" "$APP" || mv "$STAGE/previous.app" "$APP"
++for _ in $(seq 1 "\${F3_SWAP_WAIT_TICKS:-240}"); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
++if kill -0 "$PID" 2>/dev/null; then
++  kill -9 "$PID" 2>/dev/null
++  for _ in $(seq 1 20); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
 +fi
-+rm -rf "$STAGE"
++if mv "$APP" "$STAGE/previous.app"; then
++  mv "$NEW" "$APP" 2>/dev/null || mv "$STAGE/previous.app" "$APP"
++fi
++[ -d "$APP" ] && rm -rf "$STAGE"
 +open "$APP"
 +launchctl remove ${MAC_UPDATE_JOB}
 +`;

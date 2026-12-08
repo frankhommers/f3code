@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 11:31:40 +0100
-Subject: [PATCH 6/6] feat(desktop): offer to switch when T3 Code is already
+Subject: [PATCH 6/7] feat(desktop): offer to switch when T3 Code is already
  open
 
 F3 Code and T3 Code share one data folder, so only one of them can hold
@@ -15,8 +15,8 @@ where taskkill without /F asks it to close.
 ---
  apps/desktop/src/app/DesktopClerk.ts          |   9 +
  .../src/app/DesktopSharedDataSwitch.test.ts   |  46 +++++
- .../src/app/DesktopSharedDataSwitch.ts        | 177 ++++++++++++++++++
- 3 files changed, 232 insertions(+)
+ .../src/app/DesktopSharedDataSwitch.ts        | 179 ++++++++++++++++++
+ 3 files changed, 234 insertions(+)
  create mode 100644 apps/desktop/src/app/DesktopSharedDataSwitch.test.ts
  create mode 100644 apps/desktop/src/app/DesktopSharedDataSwitch.ts
 
@@ -101,10 +101,10 @@ index 000000000..cb8634681
 +});
 diff --git a/apps/desktop/src/app/DesktopSharedDataSwitch.ts b/apps/desktop/src/app/DesktopSharedDataSwitch.ts
 new file mode 100644
-index 000000000..c470b18ad
+index 000000000..39a8ab6a6
 --- /dev/null
 +++ b/apps/desktop/src/app/DesktopSharedDataSwitch.ts
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,179 @@
 +// @effect-diagnostics nodeBuiltinImport:off -- Runs before Electron is ready and before the runtime is built, like DesktopPreReadyFileSystem.
 +// @effect-diagnostics globalTimers:off -- Polls for the other app to exit outside any Effect fiber.
 +// F3 Code and T3 Code share one data folder, so only one of them can hold its single-instance lock.
@@ -278,7 +278,9 @@ index 000000000..c470b18ad
 +    });
 +    return false;
 +  }
-+  Electron.app.relaunch();
++  // An AppImage runs from a mount that goes away on exit; relaunch the AppImage file itself.
++  const appImage = process.env.APPIMAGE;
++  Electron.app.relaunch(appImage ? { execPath: appImage } : undefined);
 +  Electron.app.exit(0);
 +  return true;
 +}

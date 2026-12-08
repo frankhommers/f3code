@@ -83,4 +83,5 @@ telemetry. Only when every platform built does it publish a release `f3-<T3 vers
 with the four downloads and `f3-release.json`, and update the cask in
 [frankhommers/homebrew-tap](https://github.com/frankhommers/homebrew-tap) (with the `HOMEBREW_TAP_UPDATE_TOKEN`
 secret). A build by hand for an older T3 Code tag becomes a pre-release, which the app ignores.
-A failed build shows in the app's update pill; GitHub mails the failed run.
+A failed build shows in the app's update pill and GitHub mails the failed run; the hourly check
+does not retry it on the same commit (push a fix, or start the workflow by hand).

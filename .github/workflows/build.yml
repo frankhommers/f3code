@@ -37,6 +37,7 @@ jobs:
       tag: ${{ steps.pick.outputs.tag }}
       build: ${{ steps.pick.outputs.build }}
       prerelease: ${{ steps.pick.outputs.prerelease }}
+      version: ${{ steps.pick.outputs.version }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -50,18 +51,18 @@ jobs:
         run: |
           newest="$(scripts/latest-tag.sh)"
           tag="${INPUT_TAG:-$newest}"
-          prefix="f3-${tag#v}-"
-          build=false
-          if [ "$EVENT" = push ] || [ "$FORCE" = true ]; then
-            build=true
-          elif ! grep -q "^${prefix}" <<<"$(gh release list --limit 100 --json tagName --jq '.[].tagName')"; then
-            build=true
-          fi
+          releases="$(gh release list --limit 100 --json tagName --jq '.[].tagName')"
+          runs="$(gh run list --workflow build.yml --limit 30 --json conclusion,headSha,createdAt)"
+          published="$(gh api "repos/pingdotgg/t3code/releases/tags/$tag" --jq .published_at)"
+          build="$(scripts/should-build.sh "$EVENT" "${FORCE:-false}" "$tag" "$releases" "$runs" "$published" "$GITHUB_SHA")"
+          # One version for every job, so a run that crosses midnight still ships what it publishes.
+          version="$(scripts/version.sh "$tag" "$GITHUB_RUN_NUMBER")"
           prerelease=false
           [ "$tag" = "$newest" ] || prerelease=true
-          echo "T3 Code $tag (newest $newest): build=$build prerelease=$prerelease"
+          echo "T3 Code $tag (newest $newest): build=$build prerelease=$prerelease version=$version"
           {
             echo "tag=$tag"
+            echo "version=$version"
             echo "build=$build"
             echo "prerelease=$prerelease"
           } >>"$GITHUB_OUTPUT"
@@ -88,6 +89,7 @@ jobs:
         shell: bash
     env:
       TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
       F3_UPSTREAM_TAG: ${{ needs.check.outputs.tag }}
     steps:
       - name: Keep line endings as they are (patches must apply byte for byte)
@@ -162,11 +164,10 @@ jobs:
       - name: Build
         working-directory: work/t3code
         run: |
-          version="$("$GITHUB_WORKSPACE/scripts/version.sh" "$TAG" "$GITHUB_RUN_NUMBER")"
-          echo "F3 Code $version"
+          echo "F3 Code $VERSION"
           node scripts/build-desktop-artifact.ts --platform ${{ matrix.platform }} \
             --target ${{ matrix.target }} --arch ${{ matrix.arch }} \
-            --build-version "$version" --output-dir "$GITHUB_WORKSPACE/work/out"
+            --build-version "$VERSION" --output-dir "$GITHUB_WORKSPACE/work/out"
 
       - name: Check for telemetry and package (macOS)
         if: matrix.platform == 'mac'
@@ -211,6 +212,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
       # Fine-grained token with contents write on frankhommers/homebrew-tap; without it the cask stays as it is.
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_UPDATE_TOKEN }}
     steps:
@@ -221,16 +223,14 @@ jobs:
           merge-multiple: true
       - name: Publish the release
         run: |
-          version="$(scripts/version.sh "$TAG" "$GITHUB_RUN_NUMBER")"
-          scripts/release-manifest.sh "$version" "$TAG" assets
+          scripts/release-manifest.sh "$VERSION" "$TAG" assets
           cat assets/f3-release.json
           release="f3-${TAG#v}-${GITHUB_RUN_NUMBER}"
-          echo "VERSION=$version" >>"$GITHUB_ENV"
           echo "RELEASE=$release" >>"$GITHUB_ENV"
           flags=()
           [ "${{ needs.check.outputs.prerelease }}" = true ] && flags+=(--prerelease)
           gh release create "$release" assets/* "${flags[@]}" \
-            --title "F3 Code $version (T3 Code $TAG)" \
+            --title "F3 Code $VERSION (T3 Code $TAG)" \
             --notes "F3 Code built from T3 Code $TAG with: $(grep -v '^#' patches/series | tr '\n' ' ')"
 
       - name: Update the Homebrew cask

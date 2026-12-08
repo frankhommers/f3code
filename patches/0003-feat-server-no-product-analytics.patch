@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 12:08:45 +0100
-Subject: [PATCH 3/6] feat(server): no product analytics
+Subject: [PATCH 3/7] feat(server): no product analytics
 
 The server uses a disabled AnalyticsService that records and sends
 nothing, and the built-in ingest key and host are removed. OTLP traces
