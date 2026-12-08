@@ -453,7 +453,7 @@ index ea99e7f1d..75f74b292 100644
  
  export const DesktopCliCommandStateSchema = Schema.Struct({
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index 63e039013..d5a3c3e17 100644
+index f6edd85dd..69d8e9544 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -967,6 +967,8 @@ interface StagePackageJson {
@@ -465,7 +465,7 @@ index 63e039013..d5a3c3e17 100644
    readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
    readonly private: true;
    readonly packageManager: string;
-@@ -4097,6 +4099,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4078,6 +4080,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
      version: appVersion,
      buildVersion: appVersion,
      t3codeCommitHash: commitHash,

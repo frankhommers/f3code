@@ -8,12 +8,14 @@ so macOS keeps it apart from T3 Code. It keeps T3's data folders
 (~/.t3 and t3code-v2), so it shares the database and the single-instance
 lock with T3 Code and the two never run at once.
 ---
- apps/desktop/package.json                       | 2 +-
- apps/desktop/src/app/DesktopAppIdentity.test.ts | 7 +++++--
- apps/desktop/src/app/DesktopEnvironment.ts      | 4 ++--
- scripts/build-desktop-artifact.test.ts          | 4 ++--
- scripts/build-desktop-artifact.ts               | 6 ++----
- 5 files changed, 12 insertions(+), 11 deletions(-)
+ apps/desktop/package.json                     |  2 +-
+ .../src/app/DesktopAppIdentity.test.ts        |  7 +++-
+ .../app/DesktopEarlyElectronStartup.test.ts   |  7 ++++
+ .../src/app/DesktopEarlyElectronStartup.ts    |  2 +-
+ apps/desktop/src/app/DesktopEnvironment.ts    |  4 +-
+ scripts/build-desktop-artifact.test.ts        | 29 ++++++++++++-
+ scripts/build-desktop-artifact.ts             | 41 +++++--------------
+ 7 files changed, 53 insertions(+), 39 deletions(-)
 
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
 index 90dc65d43..1b36c8276 100644
@@ -45,6 +47,43 @@ index 28073de5d..731b11285 100644
          }),
          { calls, environment },
        );
+diff --git a/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts b/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
+index a10bd63a9..623013586 100644
+--- a/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
++++ b/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
+@@ -3,12 +3,19 @@ import * as NodePath from "node:path";
+ import { assert, describe, it } from "@effect/vitest";
+ 
+ import {
++  resolveLinuxDesktopEntryName,
+   restoreEarlyLinuxDeviceScaleFactor,
+   resolveEarlyLinuxPasswordStorePreference,
+   resolveLinuxDisableFeaturesSwitch,
+ } from "./DesktopEarlyElectronStartup.ts";
+ 
+ describe("DesktopEarlyElectronStartup", () => {
++  // F3 Code: its own launcher and window class, so docks keep it apart from T3 Code.
++  it("names the Linux launcher after F3 Code", () => {
++    assert.equal(resolveLinuxDesktopEntryName(false), "tools.franks.f3code.desktop");
++    assert.equal(resolveLinuxDesktopEntryName(true), "tools.franks.f3code.Development.desktop");
++  });
++
+   const joinPath = NodePath.posix.join;
+ 
+   it("reads the persisted linux password-store preference before Electron is ready", () => {
+diff --git a/apps/desktop/src/app/DesktopEarlyElectronStartup.ts b/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
+index 3c571bcf0..e148b9eb2 100644
+--- a/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
++++ b/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
+@@ -31,7 +31,7 @@ export interface EarlyLinuxElectronOptions {
+ }
+ 
+ export const resolveLinuxDesktopEntryName = (isDevelopment: boolean): string =>
+-  isDevelopment ? "com.t3tools.T3Code.Development.desktop" : "com.t3tools.T3Code.desktop";
++  isDevelopment ? "tools.franks.f3code.Development.desktop" : "tools.franks.f3code.desktop";
+ 
+ const trimNonEmpty = (value: string | undefined): string | null => {
+   const trimmed = value?.trim();
 diff --git a/apps/desktop/src/app/DesktopEnvironment.ts b/apps/desktop/src/app/DesktopEnvironment.ts
 index d012b5afe..daba8a10c 100644
 --- a/apps/desktop/src/app/DesktopEnvironment.ts
@@ -68,10 +107,42 @@ index d012b5afe..daba8a10c 100644
  }
  
 diff --git a/scripts/build-desktop-artifact.test.ts b/scripts/build-desktop-artifact.test.ts
-index 23e4a5ad7..22064d106 100644
+index 23e4a5ad7..e08b16558 100644
 --- a/scripts/build-desktop-artifact.test.ts
 +++ b/scripts/build-desktop-artifact.test.ts
-@@ -895,7 +895,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+@@ -363,6 +363,31 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+     ),
+   );
+ 
++  // F3 Code installs next to T3 Code on Linux, with a launcher and window class of its own.
++  it.effect("packages Linux as F3 Code, apart from T3 Code", () =>
++    Effect.gen(function* () {
++      const config = yield* createBuildConfig(
++        "linux",
++        "AppImage",
++        "0.1.15-preview.20261208.12",
++        false,
++        false,
++        undefined,
++        undefined,
++      );
++      const linux = config.linux as {
++        target: ReadonlyArray<string>;
++        executableName: string;
++        desktop: { entry: { StartupWMClass: string } };
++      };
++      assert.deepEqual(linux.target, ["AppImage"]);
++      assert.equal(linux.executableName, "f3code");
++      assert.equal(linux.desktop.entry.StartupWMClass, "tools.franks.f3code");
++      assert.equal(config.artifactName, "F3-Code-${version}-${arch}.${ext}");
++      assert.isUndefined(config.deb);
++    }),
++  );
++
+   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
+     Effect.gen(function* () {
+       const fuses = (platform: "mac" | "linux" | "win", target: string, signed: boolean) =>
+@@ -895,7 +920,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
      });
  
      assert.deepStrictEqual(configuration, {
@@ -80,7 +151,7 @@ index 23e4a5ad7..22064d106 100644
        teamId: "ABC1234567",
        rpDomains: ["example.clerk.accounts.dev"],
        provisioningProfilePath: "/tmp/t3code.provisionprofile",
-@@ -918,7 +918,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+@@ -918,7 +943,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
        "clerk.example.com",
        "example.clerk.accounts.dev",
      ]);
@@ -90,7 +161,7 @@ index 23e4a5ad7..22064d106 100644
      assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
      assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index be76b1fab..63e039013 100644
+index be76b1fab..f6edd85dd 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
@@ -102,14 +173,84 @@ index be76b1fab..63e039013 100644
  const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
  
  const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
-@@ -2807,9 +2807,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+@@ -2806,10 +2806,8 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+   return `${trimmed.slice(0, versionSeparator)}/${trimmed.slice(versionSeparator + 1)}`;
  }
  
- export function resolveDesktopProductName(version: string): string {
+-export function resolveDesktopProductName(version: string): string {
 -  return resolveDesktopUpdateChannel(version) === "nightly"
 -    ? "T3 Code (Nightly)"
 -    : (desktopPackageJson.productName ?? "T3 Code");
++export function resolveDesktopProductName(_version: string): string {
 +  return desktopPackageJson.productName ?? "F3 Code";
  }
  
  export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -2832,7 +2830,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
+     appId: DESKTOP_APP_ID,
+     productName: resolveDesktopProductName(version),
+-    artifactName: "T3-Code-${version}-${arch}.${ext}",
++    artifactName: "F3-Code-${version}-${arch}.${ext}",
+     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
+     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
+     // binary as Node, and that mode still accepts inspector flags.
+@@ -2976,8 +2974,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+     const repoRoot = yield* RepoRoot;
+     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
+     buildConfig.linux = {
+-      target: target === "AppImage" ? [target, "deb"] : [target],
+-      executableName: "t3code",
++      // F3 Code: AppImage only, and a launcher and window class apart from T3 Code.
++      target: [target],
++      executableName: "f3code",
+       icon: "icons",
+       category: "Development",
+       synopsis: "Desktop GUI for coding agents",
+@@ -2991,7 +2990,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+       desktop: {
+         entry: {
+           // Match Electron's WM_CLASS from setDesktopName so docks use this launcher.
+-          StartupWMClass: "com.t3tools.T3Code",
++          StartupWMClass: "tools.franks.f3code",
+         },
+       },
+     };
+@@ -3002,27 +3001,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+           updateChannel === "nightly" ? "T3-Code-Nightly-${arch}.${ext}" : "T3-Code-${arch}.${ext}",
+       };
+     }
+-    buildConfig.deb = {
+-      // FPM runs outside the staged app directory, so source paths must be absolute.
+-      fpm: [
+-        `${path.join(repoRoot, "apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml")}=/usr/share/metainfo/com.t3tools.t3code.metainfo.xml`,
+-        `${path.join(repoRoot, "LICENSE")}=/usr/share/doc/t3code/copyright`,
+-      ],
+-      // Debian 13 and Ubuntu 24.04 use 64-bit-time names; retain old-name fallbacks.
+-      depends: [
+-        "libasound2t64 | libasound2",
+-        "libatspi2.0-0t64 | libatspi2.0-0",
+-        "libgbm1",
+-        "libgtk-3-0t64 | libgtk-3-0",
+-        "libnotify4",
+-        "libnss3",
+-        "libsecret-1-0",
+-        "libuuid1",
+-        "libxss1",
+-        "libxtst6",
+-        "xdg-utils",
+-      ],
+-    };
+   }
+ 
+   if (platform === "win") {
+@@ -4095,7 +4073,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
+       : undefined;
+   const stagePackageJson: StagePackageJson = {
+-    name: "t3code",
++    // F3 Code: electron-builder names the Windows install folder after this; keep it apart from T3 Code.
++    name: "f3code",
+     version: appVersion,
+     buildVersion: appVersion,
+     t3codeCommitHash: commitHash,
