@@ -91,6 +91,7 @@ jobs:
       TAG: ${{ needs.check.outputs.tag }}
       VERSION: ${{ needs.check.outputs.version }}
       F3_UPSTREAM_TAG: ${{ needs.check.outputs.tag }}
+      F3_COMMIT: ${{ github.sha }}
     steps:
       - name: Keep line endings as they are (patches must apply byte for byte)
         run: git config --global core.autocrlf false
@@ -223,7 +224,7 @@ jobs:
           merge-multiple: true
       - name: Publish the release
         run: |
-          scripts/release-manifest.sh "$VERSION" "$TAG" assets
+          scripts/release-manifest.sh "$VERSION" "$TAG" assets "$GITHUB_SHA"
           cat assets/f3-release.json
           release="f3-${TAG#v}-${GITHUB_RUN_NUMBER}"
           echo "RELEASE=$release" >>"$GITHUB_ENV"

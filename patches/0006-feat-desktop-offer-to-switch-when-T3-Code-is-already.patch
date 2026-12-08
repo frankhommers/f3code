@@ -284,3 +284,6 @@ index 000000000..39a8ab6a6
 +  Electron.app.exit(0);
 +  return true;
 +}
+-- 
+2.56.1
+

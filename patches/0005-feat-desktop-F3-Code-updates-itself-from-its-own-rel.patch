@@ -26,20 +26,21 @@ AppImage) opens the release page instead.
 The build records its T3 Code tag from F3_UPSTREAM_TAG in the packaged
 package.json.
 ---
- apps/desktop/src/updates/DesktopUpdates.ts    | 223 ++++++++++++++++-
- .../src/updates/F3ReleaseCheck.test.ts        | 231 +++++++++++++++++
- apps/desktop/src/updates/F3ReleaseCheck.ts    | 235 ++++++++++++++++++
- .../desktop/src/updates/F3SelfInstall.test.ts | 194 +++++++++++++++
- apps/desktop/src/updates/F3SelfInstall.ts     | 214 ++++++++++++++++
- .../src/updates/UpstreamVersionCheck.test.ts  |  36 +++
- .../src/updates/UpstreamVersionCheck.ts       |  49 ++++
- .../src/window/DesktopApplicationMenu.ts      |  51 +++-
- .../components/desktopUpdate.logic.test.ts    |  54 ++++
- .../web/src/components/desktopUpdate.logic.ts |  33 +++
+ apps/desktop/src/app/DesktopAppIdentity.ts    |  22 +-
+ apps/desktop/src/updates/DesktopUpdates.ts    | 223 ++++++++++++-
+ .../src/updates/F3ReleaseCheck.test.ts        | 312 ++++++++++++++++++
+ apps/desktop/src/updates/F3ReleaseCheck.ts    | 280 ++++++++++++++++
+ .../desktop/src/updates/F3SelfInstall.test.ts | 194 +++++++++++
+ apps/desktop/src/updates/F3SelfInstall.ts     | 214 ++++++++++++
+ .../src/updates/UpstreamVersionCheck.test.ts  |  36 ++
+ .../src/updates/UpstreamVersionCheck.ts       |  63 ++++
+ .../src/window/DesktopApplicationMenu.ts      |  51 ++-
+ .../components/desktopUpdate.logic.test.ts    |  54 +++
+ .../web/src/components/desktopUpdate.logic.ts |  33 ++
  .../components/sidebar/SidebarUpdatePill.tsx  |  13 +-
  packages/contracts/src/ipc.ts                 |  37 +++
- scripts/build-desktop-artifact.ts             |   6 +
- 13 files changed, 1368 insertions(+), 8 deletions(-)
+ scripts/build-desktop-artifact.ts             |  12 +
+ 14 files changed, 1535 insertions(+), 9 deletions(-)
  create mode 100644 apps/desktop/src/updates/F3ReleaseCheck.test.ts
  create mode 100644 apps/desktop/src/updates/F3ReleaseCheck.ts
  create mode 100644 apps/desktop/src/updates/F3SelfInstall.test.ts
@@ -47,8 +48,55 @@ package.json.
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.test.ts
  create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.ts
 
+diff --git a/apps/desktop/src/app/DesktopAppIdentity.ts b/apps/desktop/src/app/DesktopAppIdentity.ts
+index 5fd6983c6..fc12b7c99 100644
+--- a/apps/desktop/src/app/DesktopAppIdentity.ts
++++ b/apps/desktop/src/app/DesktopAppIdentity.ts
+@@ -17,6 +17,7 @@ const COMMIT_HASH_DISPLAY_LENGTH = 12;
+ 
+ const AppPackageMetadata = Schema.Struct({
+   t3codeCommitHash: Schema.optional(Schema.String),
++  f3Commit: Schema.optional(Schema.String),
+ });
+ const decodeAppPackageMetadata = Schema.decodeEffect(Schema.fromJsonString(AppPackageMetadata));
+ 
+@@ -62,6 +63,22 @@ export const make = Effect.gen(function* () {
+     });
+   });
+ 
++  // F3 Code: the F3 Code commit next to T3 Code's, so About tells which build this is.
++  const resolveF3Commit = Effect.gen(function* () {
++    if (!environment.isPackaged) return Option.none<string>();
++    const packageJsonPath = environment.path.join(environment.appRoot, "package.json");
++    const raw = yield* fileSystem.readFileString(packageJsonPath).pipe(Effect.option);
++    if (Option.isNone(raw)) return Option.none<string>();
++    return yield* decodeAppPackageMetadata(raw.value).pipe(
++      Effect.map((parsed) =>
++        Option.fromNullishOr(parsed.f3Commit).pipe(
++          Option.map((commit) => commit.replace(/^([0-9a-f]{12})[0-9a-f]*/i, "$1")),
++        ),
++      ),
++      Effect.orElseSucceed(() => Option.none<string>()),
++    );
++  });
++
+   const resolveAboutCommitHash = Effect.gen(function* () {
+     const cached = yield* Ref.get(commitHashCache);
+     if (Option.isSome(cached)) {
+@@ -98,7 +115,10 @@ export const make = Effect.gen(function* () {
+     yield* electronApp.setAboutPanelOptions({
+       applicationName: environment.displayName,
+       applicationVersion: environment.appVersion,
+-      version: Option.getOrElse(commitHash, () => "unknown"),
++      version: Option.match(yield* resolveF3Commit, {
++        onNone: () => Option.getOrElse(commitHash, () => "unknown"),
++        onSome: (f3Commit) => `F3 ${f3Commit}, T3 ${Option.getOrElse(commitHash, () => "unknown")}`,
++      }),
+     });
+ 
+     if (environment.platform === "win32") {
 diff --git a/apps/desktop/src/updates/DesktopUpdates.ts b/apps/desktop/src/updates/DesktopUpdates.ts
-index 5482c2bba..09478f981 100644
+index 5482c2bba..7b4220263 100644
 --- a/apps/desktop/src/updates/DesktopUpdates.ts
 +++ b/apps/desktop/src/updates/DesktopUpdates.ts
 @@ -41,6 +41,12 @@ import * as IpcChannels from "../ipc/channels.ts";
@@ -191,14 +239,13 @@ index 5482c2bba..09478f981 100644
 +          Option.isSome(upstreamHttpClient) &&
 +          !(yield* hasUpdateFeedConfig)
 +        ) {
-+          const builtFrom = yield* fileSystem
++          const packageJson = yield* fileSystem
 +            .readFileString(environment.path.join(environment.appRoot, "package.json"))
-+            .pipe(
-+              Effect.map((raw) =>
-+                Option.fromNullishOr(UpstreamVersionCheck.upstreamTagFromPackageJson(raw)),
-+              ),
-+              Effect.orElseSucceed(() => Option.none<string>()),
-+            );
++            .pipe(Effect.orElseSucceed(() => ""));
++          const builtFrom = Option.fromNullishOr(
++            UpstreamVersionCheck.upstreamTagFromPackageJson(packageJson),
++          );
++          const builtCommit = UpstreamVersionCheck.f3CommitFromPackageJson(packageJson);
 +          if (Option.isSome(builtFrom)) {
 +            const httpClient = upstreamHttpClient.value;
 +            const platformKey =
@@ -216,6 +263,7 @@ index 5482c2bba..09478f981 100644
 +              const result = yield* F3ReleaseCheck.checkF3Once({
 +                currentVersion: environment.appVersion,
 +                builtFrom: builtFrom.value,
++                builtCommit,
 +                platformKey,
 +              }).pipe(
 +                Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -321,10 +369,10 @@ index 5482c2bba..09478f981 100644
  });
 diff --git a/apps/desktop/src/updates/F3ReleaseCheck.test.ts b/apps/desktop/src/updates/F3ReleaseCheck.test.ts
 new file mode 100644
-index 000000000..d05cca242
+index 000000000..8c4e74a81
 --- /dev/null
 +++ b/apps/desktop/src/updates/F3ReleaseCheck.test.ts
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,312 @@
 +import { assert, describe, it } from "@effect/vitest";
 +import * as Effect from "effect/Effect";
 +import { HttpClient, HttpClientResponse } from "effect/http";
@@ -341,9 +389,15 @@ index 000000000..d05cca242
 +const ZIP_URL = `https://github.com/frankhommers/f3code/releases/download/f3-0.1.15-12/${ZIP}`;
 +const RELEASE_URL = "https://github.com/frankhommers/f3code/releases/tag/f3-0.1.15-12";
 +
-+const manifest = (version: string, upstreamTag: string, assets = { "mac-arm64": ZIP }) => ({
++const manifest = (
++  version: string,
++  upstreamTag: string,
++  assets = { "mac-arm64": ZIP },
++  f3Commit?: string,
++) => ({
 +  version,
 +  upstreamTag,
++  ...(f3Commit ? { f3Commit } : {}),
 +  assets: Object.fromEntries(
 +    Object.entries(assets).map(([key, name]) => [key, { name, sha256: "ab".repeat(32) }]),
 +  ),
@@ -466,6 +520,58 @@ index 000000000..d05cca242
 +  });
 +});
 +
++describe("decideF3Update with commits", () => {
++  const BUILT = "a".repeat(40);
++  const RELEASED = "b".repeat(40);
++  const sameUpstream = (overrides: Partial<F3UpdateInput>) =>
++    decideF3Update(
++      input({
++        currentVersion: "0.1.15-preview.20261208.0",
++        builtFrom: "v0.1.15",
++        builtCommit: BUILT,
++        newestRelease: {
++          htmlUrl: RELEASE_URL,
++          manifest: manifest(
++            "0.1.15-preview.20261208.7",
++            "v0.1.15",
++            { "mac-arm64": ZIP },
++            RELEASED,
++          ),
++          assetUrls: { [ZIP]: ZIP_URL },
++        },
++        ...overrides,
++      }),
++    ).kind;
++
++  it("offers a release of the same T3 Code only when its commit follows this build's", () => {
++    assert.equal(sameUpstream({ commitRelation: "ahead" }), "ready");
++    assert.equal(sameUpstream({ commitRelation: "identical" }), "none");
++    assert.equal(sameUpstream({ commitRelation: "behind" }), "none");
++    assert.equal(sameUpstream({ commitRelation: "diverged" }), "none");
++    assert.equal(sameUpstream({ commitRelation: "unknown" }), "none");
++  });
++
++  it("still offers a newer T3 Code to a build that is ahead", () => {
++    const decision = decideF3Update(
++      input({
++        builtCommit: `${BUILT}-dirty`,
++        commitRelation: "unknown",
++        newestRelease: {
++          htmlUrl: RELEASE_URL,
++          manifest: manifest(
++            "0.1.15-preview.20261208.7",
++            "v0.1.15",
++            { "mac-arm64": ZIP },
++            RELEASED,
++          ),
++          assetUrls: { [ZIP]: ZIP_URL },
++        },
++      }),
++    );
++    assert.equal(decision.kind, "ready");
++  });
++});
++
 +describe("pickRunForUpstream", () => {
 +  const run = (title: string, createdAt: string, conclusion: string | null) => ({
 +    display_title: title,
@@ -540,7 +646,14 @@ index 000000000..d05cca242
 +      );
 +    }
 +    if (url.startsWith("https://release-assets.githubusercontent.com/manifest")) {
-+      return respond(json(manifest("0.1.15-preview.20261208.12", "v0.1.15")));
++      return respond(
++        json(
++          manifest("0.1.15-preview.20261208.12", "v0.1.15", { "mac-arm64": ZIP }, "d".repeat(40)),
++        ),
++      );
++    }
++    if (url.startsWith("https://api.github.com/repos/frankhommers/f3code/compare/")) {
++      return respond(json({ status: url.includes(`/${"c".repeat(40)}...`) ? "ahead" : "behind" }));
 +    }
 +    return respond(json({ workflow_runs: [] }));
 +  });
@@ -555,18 +668,33 @@ index 000000000..d05cca242
 +      assert.equal(decision.kind, "ready");
 +    }),
 +  );
++
++  it.effect("asks GitHub how the commits relate before offering the same T3 Code", () =>
++    Effect.gen(function* () {
++      const check = (builtCommit: string) =>
++        checkF3Once({
++          currentVersion: "0.1.15-preview.20261208.0",
++          builtFrom: "v0.1.15",
++          builtCommit,
++          platformKey: "mac-arm64",
++        }).pipe(Effect.provideService(HttpClient.HttpClient, github));
++      assert.equal((yield* check("c".repeat(40))).kind, "ready");
++      assert.equal((yield* check("e".repeat(40))).kind, "none");
++      assert.equal((yield* check("d".repeat(40))).kind, "none");
++      assert.equal((yield* check(`${"c".repeat(40)}-dirty`)).kind, "none");
++    }),
++  );
 +});
 diff --git a/apps/desktop/src/updates/F3ReleaseCheck.ts b/apps/desktop/src/updates/F3ReleaseCheck.ts
 new file mode 100644
-index 000000000..523d91326
+index 000000000..04356b3b7
 --- /dev/null
 +++ b/apps/desktop/src/updates/F3ReleaseCheck.ts
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,280 @@
 +/**
-+ * F3 Code updates itself from the releases of its own repository. One check reads three things
-+ * from GitHub, without sending anything else: the newest T3 Code release, the newest F3 Code
-+ * release with its f3-release.json, and the recent runs of the F3 Code build workflow. From
-+ * those it decides what the update pill says.
++ * F3 Code updates itself from its own releases: it reads the newest T3 Code release, the newest
++ * F3 Code release with its f3-release.json and the recent build runs. A release of the same T3
++ * Code version counts as newer only when its F3 Code commit follows this build's.
 + */
 +import type { DesktopF3Update } from "@t3tools/contracts";
 +import { compareSemverVersions } from "@t3tools/shared/semver";
@@ -597,9 +725,15 @@ index 000000000..523d91326
 +  readonly htmlUrl: string;
 +}
 +
++/** How the release's F3 Code commit relates to this build's, as GitHub's compare reports it. */
++export type F3CommitRelation = "identical" | "ahead" | "behind" | "diverged" | "unknown";
++
 +export interface F3UpdateInput {
 +  readonly currentVersion: string;
 +  readonly builtFrom: string;
++  /** The F3 Code commit of this build; `-dirty` when it had changes that were not committed. */
++  readonly builtCommit?: string | undefined;
++  readonly commitRelation?: F3CommitRelation | undefined;
 +  readonly platformKey: string;
 +  readonly upstreamTags: ReadonlyArray<string>;
 +  readonly newestRelease:
@@ -615,6 +749,7 @@ index 000000000..523d91326
 +const Manifest = Schema.Struct({
 +  version: Schema.String,
 +  upstreamTag: Schema.String,
++  f3Commit: Schema.optional(Schema.String),
 +  assets: Schema.Record(
 +    Schema.String,
 +    Schema.Struct({ name: Schema.String, sha256: Schema.String }),
@@ -634,15 +769,15 @@ index 000000000..523d91326
 +  const release = input.newestRelease;
 +  const manifest = release ? decodeManifest(release.manifest) : Option.none();
 +  if (release && Option.isSome(manifest)) {
-+    const { version, upstreamTag, assets } = manifest.value;
++    const { version, upstreamTag, f3Commit, assets } = manifest.value;
 +    const asset = assets[input.platformKey];
 +    const url = asset ? release.assetUrls[asset.name] : undefined;
-+    if (
-+      asset &&
-+      url &&
-+      compareSemverVersions(version, input.currentVersion) > 0 &&
-+      compareSemverVersions(upstreamTag, input.builtFrom) >= 0
-+    ) {
++    const upstreamOrder = compareSemverVersions(upstreamTag, input.builtFrom);
++    const releaseIsNewer =
++      input.builtCommit !== undefined && f3Commit !== undefined
++        ? input.commitRelation === "ahead"
++        : compareSemverVersions(version, input.currentVersion) > 0;
++    if (asset && url && (upstreamOrder > 0 || (upstreamOrder === 0 && releaseIsNewer))) {
 +      return {
 +        kind: "ready",
 +        version,
@@ -742,6 +877,29 @@ index 000000000..523d91326
 +  return yield* (yield* HttpClientResponse.filterStatusOk(response)).json;
 +});
 +
++const CommitComparison = Schema.Struct({
++  status: Schema.Literals(["identical", "ahead", "behind", "diverged"]),
++});
++
++/**
++ * Where the release commit stands against this build's. A build with uncommitted changes, or
++ * from a commit GitHub does not know (not pushed), is never older: "unknown".
++ */
++const compareCommits = Effect.fn("F3ReleaseCheck.compareCommits")(function* (
++  builtCommit: string,
++  releaseCommit: string,
++) {
++  if (builtCommit.endsWith("-dirty")) return "unknown" as const;
++  if (builtCommit === releaseCommit) return "identical" as const;
++  return yield* getJson(
++    `https://api.github.com/repos/${F3_REPOSITORY}/compare/${builtCommit}...${releaseCommit}`,
++    CommitComparison,
++  ).pipe(
++    Effect.map((comparison) => comparison.status),
++    Effect.orElseSucceed(() => "unknown" as const),
++  );
++});
++
 +const readRelease = Effect.fn("F3ReleaseCheck.readRelease")(function* (
 +  release: typeof LatestRelease.Type,
 +) {
@@ -760,6 +918,7 @@ index 000000000..523d91326
 +  function* (input: {
 +    readonly currentVersion: string;
 +    readonly builtFrom: string;
++    readonly builtCommit?: string | undefined;
 +    readonly platformKey: string;
 +  }) {
 +    const upstream = yield* getJson(
@@ -793,7 +952,22 @@ index 000000000..523d91326
 +          )
 +        : undefined;
 +
-+    return decideF3Update({ ...input, upstreamTags, newestRelease, newestRunForUpstream });
++    const releaseManifest = newestRelease ? decodeManifest(newestRelease.manifest) : Option.none();
++    const releaseCommit = Option.isSome(releaseManifest)
++      ? releaseManifest.value.f3Commit
++      : undefined;
++    const commitRelation =
++      input.builtCommit !== undefined && releaseCommit !== undefined
++        ? yield* compareCommits(input.builtCommit, releaseCommit)
++        : undefined;
++
++    return decideF3Update({
++      ...input,
++      commitRelation,
++      upstreamTags,
++      newestRelease,
++      newestRunForUpstream,
++    });
 +  },
 +  (effect) => effect.pipe(Effect.timeout("30 seconds")),
 +);
@@ -1261,10 +1435,10 @@ index 000000000..840784282
 +});
 diff --git a/apps/desktop/src/updates/UpstreamVersionCheck.ts b/apps/desktop/src/updates/UpstreamVersionCheck.ts
 new file mode 100644
-index 000000000..785e58175
+index 000000000..4d9a1e477
 --- /dev/null
 +++ b/apps/desktop/src/updates/UpstreamVersionCheck.ts
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,63 @@
 +/**
 + * F3 Code: the T3 Code tag a build was made from, the newest T3 Code tag on the same channel,
 + * and the poll schedule of the update check (see F3ReleaseCheck).
@@ -1287,6 +1461,20 @@ index 000000000..785e58175
 +    return typeof tag === "string" && (NIGHTLY_TAG.test(tag) || RELEASE_TAG.test(tag))
 +      ? tag
 +      : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++const F3_COMMIT = /^[0-9a-f]{40}(-dirty)?$/;
++
++/** The F3 Code commit a build was made from, written to the packaged package.json at build time. */
++export function f3CommitFromPackageJson(raw: string): string | undefined {
++  try {
++    const parsed: unknown = JSON.parse(raw);
++    if (typeof parsed !== "object" || parsed === null) return undefined;
++    const commit = (parsed as { readonly f3Commit?: unknown }).f3Commit;
++    return typeof commit === "string" && F3_COMMIT.test(commit) ? commit : undefined;
 +  } catch {
 +    return undefined;
 +  }
@@ -1637,19 +1825,21 @@ index ea99e7f1d..ea9d2fa19 100644
  
  export const DesktopCliCommandStateSchema = Schema.Struct({
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index f6edd85dd..69d8e9544 100644
+index f6edd85dd..87b72018f 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
-@@ -967,6 +967,8 @@ interface StagePackageJson {
+@@ -967,6 +967,10 @@ interface StagePackageJson {
    readonly version: string;
    readonly buildVersion: string;
    readonly t3codeCommitHash: string;
 +  /** F3 Code: the T3 Code tag this build was made from, for the upstream version check. */
 +  readonly f3UpstreamTag?: string;
++  /** F3 Code: the F3 Code commit this build was made from, `-dirty` with uncommitted changes. */
++  readonly f3Commit?: string;
    readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
    readonly private: true;
    readonly packageManager: string;
-@@ -4078,6 +4080,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4078,6 +4082,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
      version: appVersion,
      buildVersion: appVersion,
      t3codeCommitHash: commitHash,
@@ -1657,6 +1847,13 @@ index f6edd85dd..69d8e9544 100644
 +      onNone: () => ({}),
 +      onSome: (f3UpstreamTag) => ({ f3UpstreamTag }),
 +    }),
++    ...Option.match(yield* Config.String("F3_COMMIT").pipe(Config.option), {
++      onNone: () => ({}),
++      onSome: (f3Commit) => ({ f3Commit }),
++    }),
      // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
      ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
      private: true,
+-- 
+2.56.1
+

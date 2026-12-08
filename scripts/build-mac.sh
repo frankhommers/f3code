@@ -19,6 +19,14 @@ cd "$WORK"
 vp install
 # Recorded in the app for its check for newer T3 Code versions.
 export F3_UPSTREAM_TAG="$TAG"
+# Recorded in the app so its update check compares commits; -dirty when the patches, scripts or
+# branding have changes that are not committed, which no release can be newer than.
+F3_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+if [ -n "$(git -C "$ROOT" status --porcelain -- patches scripts branding)" ]; then
+  F3_COMMIT="$F3_COMMIT-dirty"
+fi
+export F3_COMMIT
+echo "F3 Code commit: $F3_COMMIT"
 rm -rf "$OUT"
 node scripts/build-desktop-artifact.ts --platform mac --target dir --arch "$(uname -m)" \
   --build-version "$VERSION" --output-dir "$OUT"

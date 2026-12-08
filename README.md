@@ -29,7 +29,7 @@ there to leave a patch out.
 | `0002-…wider-model-picker…` | The model list is 560 px wide instead of 360 px, so long model names fit. |
 | `0003-…no-product-analytics` | No product analytics: nothing is recorded or sent, and the ingest key and host are gone. The Labs setting "Agent feedback" (reports to the T3 team) is gone too. OTLP export still goes only where you configure it. |
 | `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `tools.franks.f3code`. On Windows and Linux it installs next to T3 Code: its own install folder, executable `f3code`, launcher and window class `tools.franks.f3code`; Linux ships only the AppImage. |
-| `0005-…F3-Code-updates-itself…` | F3 Code has no update feed. 15 seconds after startup, every 4 hours and on Check for Updates it reads the newest T3 Code release, the newest F3 Code release (with its `f3-release.json`) and the recent build runs from GitHub. The pill then says "F3 Code 0.1.15 is ready" (download, sha256 check, "Restart to update"), "T3 Code 0.1.15 is out, F3 Code follows" or "… F3 Code build failed". The swap is done by a launchd job (macOS), the silent NSIS installer (Windows) or a shell that starts the replaced AppImage (Linux). |
+| `0005-…F3-Code-updates-itself…` | F3 Code has no update feed. 15 seconds after startup, every 4 hours and on Check for Updates it reads the newest T3 Code release, the newest F3 Code release (with its `f3-release.json`) and the recent build runs from GitHub. The pill then says "F3 Code 0.1.15 is ready" (download, sha256 check, "Restart to update"), "T3 Code 0.1.15 is out, F3 Code follows" or "… F3 Code build failed". Every build records its F3 Code commit (`-dirty` for a local build with uncommitted patches), and About shows it. A release of the same T3 Code version is offered only when GitHub says its commit follows the build's, so a local build that is level or ahead is never offered an older one; a newer T3 Code version is always offered. The swap is done by a launchd job (macOS), the silent NSIS installer (Windows) or a shell that starts the replaced AppImage (Linux). |
 | `0006-…offer-to-switch-when-T3-Code-is-already-open` | F3 Code and T3 Code share one data folder, so only one can run. When T3 Code is open, F3 Code asks to close it and starts in its place instead of quitting without a word (macOS, Windows and Linux). |
 | `0007-…filter-the-sidebar-by-environment-with-chips` | With more than one environment, chips under the sidebar header filter the threads by environment (click: only that one, again: all; Shift-click: several; drag: reorder), each with its count of working threads. With one environment chosen, New thread starts on it. Right-click a chip for New thread in…, the project picker limited to that environment. Taken from [T4 Code](https://github.com/imetn/t4code), without its Working shelf. |
 
@@ -64,7 +64,11 @@ ImageMagick). Set `F3_SKIP_REBRAND=1` to apply only the patches, for example to 
 
 The build version is always a preview version, so T3 Code's own update feed never applies
 (`scripts/version.sh`: `v0.1.15` becomes `0.1.15-preview.<build date>.<workflow run>`; a local
-build gets run number 0, so any GitHub build is newer).
+build gets run number 0). Which build is newer is decided by the F3 Code commit, not by this
+number: the workflow writes it into the app and into `f3-release.json`, `scripts/build-mac.sh`
+writes it into the app with `-dirty` when `patches/`, `scripts/` or `branding/` have uncommitted
+changes. A build from a commit GitHub does not have yet (not pushed) or a dirty one is never
+offered a release of the same T3 Code version.
 
 ## Changing a patch
 

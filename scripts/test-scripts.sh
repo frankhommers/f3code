@@ -24,10 +24,13 @@ printf 'linux' >"$dir/F3-Code-linux-x86_64.AppImage"
 manifest="$dir/f3-release.json"
 check "manifest version" "0.1.15-preview.20261208.12" "$(jq -r .version "$manifest")"
 check "manifest upstream tag" "v0.1.15" "$(jq -r .upstreamTag "$manifest")"
+check "manifest without commit" "null" "$(jq -r .f3Commit "$manifest")"
 check "manifest keys" "linux-x64 mac-arm64" "$(jq -r '.assets | keys | join(" ")' "$manifest")"
 check "manifest asset name" "F3-Code-mac-arm64.zip" "$(jq -r '.assets["mac-arm64"].name' "$manifest")"
 check "manifest sha256" "$(printf arm | shasum -a 256 | cut -d' ' -f1)" \
   "$(jq -r '.assets["mac-arm64"].sha256' "$manifest")"
+"$ROOT/scripts/release-manifest.sh" 0.1.15-preview.20261208.12 v0.1.15 "$dir" abc123
+check "manifest commit" "abc123" "$(jq -r .f3Commit "$dir/f3-release.json")"
 
 cask="$dir/f3-code.rb"
 "$ROOT/scripts/update-cask.sh" 0.1.15-preview.20261208.12 f3-0.1.15-12 aaa111 bbb222 >"$cask"
