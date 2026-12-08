@@ -1,102 +1,182 @@
 name: Build F3 Code
+run-name: F3 Code for ${{ inputs.tag || 'the newest T3 Code release' }}
+
+# Every hour the check job looks for a T3 Code release without an F3 Code build. Only then (or
+# when the patches changed, or when started by hand) do the builds run. A release is published
+# only when every platform built. The app shows a failed build when a run started after the
+# newest T3 Code release failed (runs started by hand for another tag excepted).
 
 on:
   schedule:
-    - cron: "0 5 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       tag:
         description: T3 Code tag (empty = newest release)
         required: false
         default: ""
+      force:
+        description: Build even when a release for this tag exists
+        type: boolean
+        default: false
   push:
     branches: [main]
-    paths: ["patches/**", "scripts/**", ".github/workflows/build.yml"]
+    paths: ["patches/**", "scripts/**", "branding/**", ".github/workflows/build.yml"]
 
 permissions:
   contents: write
-  issues: write
 
 concurrency:
   group: build
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: macos-latest
-    timeout-minutes: 90
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      build: ${{ steps.pick.outputs.build }}
+      prerelease: ${{ steps.pick.outputs.prerelease }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-
       - name: Pick the T3 Code release
-        id: tag
+        id: pick
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+          EVENT: ${{ github.event_name }}
         run: |
-          tag="${{ inputs.tag }}"
-          [ -n "$tag" ] || tag="$(scripts/latest-tag.sh)"
-          release="f3-${tag#v}-$(git rev-parse --short HEAD)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "release=$release" >> "$GITHUB_OUTPUT"
-          if gh release view "$release" >/dev/null 2>&1; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "$release already exists"
+          newest="$(scripts/latest-tag.sh)"
+          tag="${INPUT_TAG:-$newest}"
+          prefix="f3-${tag#v}-"
+          build=false
+          if [ "$EVENT" = push ] || [ "$FORCE" = true ]; then
+            build=true
+          elif ! gh release list --limit 100 --json tagName --jq '.[].tagName' | grep -q "^${prefix}"; then
+            build=true
           fi
+          prerelease=false
+          [ "$tag" = "$newest" ] || prerelease=true
+          echo "T3 Code $tag (newest $newest): build=$build prerelease=$prerelease"
+          {
+            echo "tag=$tag"
+            echo "build=$build"
+            echo "prerelease=$prerelease"
+          } >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { key: mac-arm64, runner: macos-latest, platform: mac, arch: arm64, target: dir, asset: F3-Code-mac-arm64.zip }
+          - { key: mac-x64, runner: macos-15-intel, platform: mac, arch: x64, target: dir, asset: F3-Code-mac-x64.zip }
+          - { key: win-x64, runner: windows-latest, platform: win, arch: x64, target: nsis, asset: F3-Code-win-x64-setup.exe }
+          - { key: linux-x64, runner: ubuntu-latest, platform: linux, arch: x64, target: AppImage, asset: F3-Code-linux-x86_64.AppImage }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      F3_UPSTREAM_TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - name: Keep line endings as they are (patches must apply byte for byte)
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Linux build packages
+        if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 rpm || true
 
       - name: Apply patches
-        id: apply
-        if: steps.tag.outputs.skip != 'true'
-        run: |
-          set -o pipefail
-          scripts/apply.sh "${{ steps.tag.outputs.tag }}" 2>&1 | tee apply.log
-
-      - name: Report a patch that no longer applies
-        if: failure() && steps.apply.outcome == 'failure'
-        run: |
-          title="Patch does not apply to ${{ steps.tag.outputs.tag }}"
-          if ! gh issue list --state open --search "$title in:title" --json number --jq '.[0].number' | grep -q .; then
-            gh issue create --title "$title" --body "$(printf '```\n%s\n```\n' "$(tail -20 apply.log)")"
-          fi
+        run: scripts/apply.sh "$TAG"
 
       - uses: voidzero-dev/setup-vp@v1
-        if: steps.tag.outputs.skip != 'true'
         with:
           node-version-file: work/t3code/package.json
           cache: false
           run-install: false
 
-      - name: Install and test the patched files
-        if: steps.tag.outputs.skip != 'true'
+      - name: Install
+        working-directory: work/t3code
+        run: vp install
+
+      - name: Test the patched files
+        if: matrix.key == 'mac-arm64'
         working-directory: work/t3code
         run: |
-          vp install
           vp test run packages/contracts/src/settings.test.ts \
             apps/server/src/guest/GuestShareService.test.ts \
             apps/server/src/telemetry \
-            apps/desktop/src/app/DesktopAppIdentity.test.ts
+            apps/desktop/src/app/DesktopAppIdentity.test.ts \
+            apps/desktop/src/app/DesktopSharedDataSwitch.test.ts \
+            apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts \
+            apps/desktop/src/updates/UpstreamVersionCheck.test.ts \
+            scripts/build-desktop-artifact.test.ts
 
-      - name: Build F3 Code.app
-        if: steps.tag.outputs.skip != 'true'
+      - name: Build
         working-directory: work/t3code
         run: |
-          version="$("$GITHUB_WORKSPACE/scripts/version.sh" "$TAG")"
-          node scripts/build-desktop-artifact.ts --platform mac --target dir --arch arm64 \
+          version="$("$GITHUB_WORKSPACE/scripts/version.sh" "$TAG" "$GITHUB_RUN_NUMBER")"
+          echo "F3 Code $version"
+          node scripts/build-desktop-artifact.ts --platform ${{ matrix.platform }} \
+            --target ${{ matrix.target }} --arch ${{ matrix.arch }} \
             --build-version "$version" --output-dir "$GITHUB_WORKSPACE/work/out"
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-          F3_UPSTREAM_TAG: ${{ steps.tag.outputs.tag }}
 
-      - name: Check for telemetry, sign and zip
-        if: steps.tag.outputs.skip != 'true'
+      - name: Check for telemetry and package (macOS)
+        if: matrix.platform == 'mac'
         run: |
           app="$(find work/out -maxdepth 3 -name 'F3 Code.app' -type d | head -1)"
           scripts/check-no-telemetry.sh "$app"
           codesign --force --deep --sign - "$app"
-          ditto -c -k --keepParent "$app" "F3-Code-arm64.zip"
+          ditto -c -k --keepParent "$app" "${{ matrix.asset }}"
 
-      - name: Publish the release
-        if: steps.tag.outputs.skip != 'true'
+      - name: Check for telemetry and package (Windows and Linux)
+        if: matrix.platform != 'mac'
         run: |
-          gh release create "${{ steps.tag.outputs.release }}" F3-Code-arm64.zip \
-            --title "F3 Code (T3 Code ${{ steps.tag.outputs.tag }})" \
-            --notes "T3 Code ${{ steps.tag.outputs.tag }} with: $(grep -v '^#' patches/series | tr '\n' ' ')"
+          unpacked="$(find work/out -maxdepth 1 -type d -name '*-unpacked' | head -1)"
+          scripts/check-no-telemetry.sh "$unpacked"
+          case "${{ matrix.platform }}" in
+            win) built="$(find work/out -maxdepth 1 -name 'F3-Code-*.exe' | head -1)" ;;
+            linux) built="$(find work/out -maxdepth 1 -name 'F3-Code-*.AppImage' | head -1)" ;;
+          esac
+          [ -n "$built" ] || { echo "no installer in work/out:"; ls work/out; exit 1; }
+          cp "$built" "${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.key }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish the release
+        run: |
+          version="$(scripts/version.sh "$TAG" "$GITHUB_RUN_NUMBER")"
+          scripts/release-manifest.sh "$version" "$TAG" assets
+          cat assets/f3-release.json
+          release="f3-${TAG#v}-${GITHUB_RUN_NUMBER}"
+          flags=()
+          [ "${{ needs.check.outputs.prerelease }}" = true ] && flags+=(--prerelease)
+          gh release create "$release" assets/* "${flags[@]}" \
+            --title "F3 Code $version (T3 Code $TAG)" \
+            --notes "F3 Code built from T3 Code $TAG with: $(grep -v '^#' patches/series | tr '\n' ' ')"
