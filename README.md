@@ -31,6 +31,7 @@ there to leave a patch out.
 | `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `tools.franks.f3code`. On Windows and Linux it installs next to T3 Code: its own install folder, executable `f3code`, launcher and window class `tools.franks.f3code`; Linux ships only the AppImage. |
 | `0005-…F3-Code-updates-itself…` | F3 Code has no update feed. 15 seconds after startup, every 4 hours and on Check for Updates it reads the newest T3 Code release, the newest F3 Code release (with its `f3-release.json`) and the recent build runs from GitHub. The pill then says "F3 Code 0.1.15 is ready" (download, sha256 check, "Restart to update"), "T3 Code 0.1.15 is out, F3 Code follows" or "… F3 Code build failed". The swap is done by a launchd job (macOS), the silent NSIS installer (Windows) or a shell that starts the replaced AppImage (Linux). |
 | `0006-…offer-to-switch-when-T3-Code-is-already-open` | F3 Code and T3 Code share one data folder, so only one can run. When T3 Code is open, F3 Code asks to close it and starts in its place instead of quitting without a word (macOS, Windows and Linux). |
+| `0007-…filter-the-sidebar-by-environment-with-chips` | With more than one environment, chips under the sidebar header filter the threads by environment (click: only that one, again: all; Shift-click: several; drag: reorder), each with its count of working threads. With one environment chosen, New thread starts on it. Taken from [T4 Code](https://github.com/imetn/t4code), without its Working shelf. |
 
 Rule for patches: never add a numbered database migration. T3 Code adds its own, and a
 collision makes the database refuse to start in one of the two apps. Store extra state in
@@ -80,6 +81,6 @@ patches, runs the tests of the patched files, and builds macOS arm64 and x64 (on
 Windows x64 and Linux x64 (on Ubuntu 24.04, as T3 Code does). Each build is checked for
 telemetry. Only when every platform built does it publish a release `f3-<T3 version>-<run>`
 with the four downloads and `f3-release.json`, and update the cask in
-[frankhommers/homebrew-tap](https://github.com/frankhommers/homebrew-tap) (with the `TAP_TOKEN`
+[frankhommers/homebrew-tap](https://github.com/frankhommers/homebrew-tap) (with the `HOMEBREW_TAP_UPDATE_TOKEN`
 secret). A build by hand for an older T3 Code tag becomes a pre-release, which the app ignores.
 A failed build shows in the app's update pill; GitHub mails the failed run.

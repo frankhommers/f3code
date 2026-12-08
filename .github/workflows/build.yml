@@ -212,7 +212,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.check.outputs.tag }}
       # Fine-grained token with contents write on frankhommers/homebrew-tap; without it the cask stays as it is.
-      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_UPDATE_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -239,9 +239,9 @@ jobs:
           git clone -q "https://x-access-token:${TAP_TOKEN}@github.com/frankhommers/homebrew-tap.git" tap
           scripts/update-cask.sh "$VERSION" "$RELEASE" \
             "$(jq -r '.assets["mac-arm64"].sha256' assets/f3-release.json)" \
-            "$(jq -r '.assets["mac-x64"].sha256' assets/f3-release.json)" >tap/Casks/f3-code.rb
+            "$(jq -r '.assets["mac-x64"].sha256' assets/f3-release.json)" >tap/casks/f3-code.rb
           cd tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Casks/f3-code.rb
+          git add casks/f3-code.rb
           git commit -qm "f3-code $VERSION" && git push -q || echo "cask unchanged"

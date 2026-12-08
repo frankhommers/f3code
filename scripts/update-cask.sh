@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints the Homebrew cask for an F3 Code release (Casks/f3-code.rb in frankhommers/homebrew-tap).
+# Prints the Homebrew cask for an F3 Code release (casks/f3-code.rb in frankhommers/homebrew-tap).
 # Usage: scripts/update-cask.sh <version> <release tag> <sha256 arm64 zip> <sha256 x64 zip>
 set -euo pipefail
 VERSION="${1:?usage: update-cask.sh <version> <tag> <sha arm64> <sha x64>}"
@@ -8,6 +8,8 @@ SHA_ARM="${3:?usage: update-cask.sh <version> <tag> <sha arm64> <sha x64>}"
 SHA_INTEL="${4:?usage: update-cask.sh <version> <tag> <sha arm64> <sha x64>}"
 
 cat <<EOF
+# frozen_string_literal: true
+
 # Written by scripts/update-cask.sh in frankhommers/f3code; changes here are overwritten.
 cask "f3-code" do
   arch arm: "arm64", intel: "x64"
@@ -37,6 +39,7 @@ cask "f3-code" do
   preflight_steps do
     run "/usr/bin/xattr",
         args:           ["-dr", "com.apple.quarantine", "F3 Code.app"],
+        chdir:          ".",
         writable_paths: ["F3 Code.app"]
   end
 
