@@ -5,6 +5,19 @@ T3 Code with a few patches on top, rebuilt for every new T3 Code release.
 F3 Code uses T3 Code's own data (`~/.t3` and the `t3code-v2` app folder), so you can switch
 between T3 Code and F3 Code. They share a single-instance lock, so only one of them runs at a time; F3 Code offers to close T3 Code when it is open (patch 0006).
 
+## Install
+
+- macOS: `brew install --cask frankhommers/tap/f3-code`, or download `F3-Code-mac-arm64.zip`
+  (Apple silicon) or `F3-Code-mac-x64.zip` (Intel) from the
+  [releases](https://github.com/frankhommers/f3code/releases). The app is not notarized: the cask
+  removes the quarantine flag; after a manual download run
+  `xattr -dr com.apple.quarantine "/Applications/F3 Code.app"`.
+- Windows: `F3-Code-win-x64-setup.exe` (not signed, so SmartScreen asks once).
+- Linux: `F3-Code-linux-x86_64.AppImage`.
+
+F3 Code installs next to T3 Code and updates itself: the update pill says when a new F3 Code
+build is ready, when T3 Code has a release that F3 Code still follows, or when that build failed.
+
 ## Patches
 
 One patch per topic, applied in the order of [`patches/series`](patches/series). Remove a line
@@ -15,9 +28,9 @@ there to leave a patch out.
 | `0001-…guest-links…` | Settings > Labs > Guest link address: guest links on your own host (behind your own HTTPS reverse proxy) instead of T3 Connect. |
 | `0002-…wider-model-picker…` | The model list is 560 px wide instead of 360 px, so long model names fit. |
 | `0003-…no-product-analytics` | No product analytics: nothing is recorded or sent, and the ingest key and host are gone. The Labs setting "Agent feedback" (reports to the T3 team) is gone too. OTLP export still goes only where you configure it. |
-| `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `tools.franks.f3code`. |
-| `0005-…report-when-T3-Code-has-a-newer-version…` | F3 Code has no update feed. 15 seconds after startup and every 4 hours it asks GitHub for the newest T3 Code tag on the channel it was built from; when that is newer, the update pill says F3 Code needs a new build and links to the T3 release notes. |
-| `0006-…offer-to-switch-when-T3-Code-is-already-open` | F3 Code and T3 Code share one data folder, so only one can run. When T3 Code is open, F3 Code asks to close it and starts in its place instead of quitting without a word. |
+| `0004-…brand-the-app-as-F3-Code` | The app is called F3 Code, with bundle id `tools.franks.f3code`. On Windows and Linux it installs next to T3 Code: its own install folder, executable `f3code`, launcher and window class `tools.franks.f3code`; Linux ships only the AppImage. |
+| `0005-…F3-Code-updates-itself…` | F3 Code has no update feed. 15 seconds after startup, every 4 hours and on Check for Updates it reads the newest T3 Code release, the newest F3 Code release (with its `f3-release.json`) and the recent build runs from GitHub. The pill then says "F3 Code 0.1.15 is ready" (download, sha256 check, "Restart to update"), "T3 Code 0.1.15 is out, F3 Code follows" or "… F3 Code build failed". The swap is done by a launchd job (macOS), the silent NSIS installer (Windows) or a shell that starts the replaced AppImage (Linux). |
+| `0006-…offer-to-switch-when-T3-Code-is-already-open` | F3 Code and T3 Code share one data folder, so only one can run. When T3 Code is open, F3 Code asks to close it and starts in its place instead of quitting without a word (macOS, Windows and Linux). |
 
 Rule for patches: never add a numbered database migration. T3 Code adds its own, and a
 collision makes the database refuse to start in one of the two apps. Store extra state in
@@ -45,10 +58,12 @@ ImageMagick). Set `F3_SKIP_REBRAND=1` to apply only the patches, for example to 
 - `scripts/build-mac.sh [tag]` applies, installs, builds `F3 Code.app` in `work/out`, checks it
   for telemetry and signs it ad hoc.
 - `scripts/check-no-telemetry.sh <app>` fails when the app still contains the analytics endpoint or key.
+- `scripts/release-manifest.sh` writes the `f3-release.json` the app reads; `scripts/update-cask.sh`
+  writes the Homebrew cask; `scripts/test-scripts.sh` tests the scripts.
 
-The build version is always a preview version (`scripts/version.sh`: `v0.1.13` becomes
-`0.1.13-preview.<date>.1`, a nightly keeps its number with `nightly` replaced by `preview`). Preview builds have no update feed, so F3 Code never
-updates itself to plain T3 Code.
+The build version is always a preview version, so T3 Code's own update feed never applies
+(`scripts/version.sh`: `v0.1.15` becomes `0.1.15-preview.<build date>.<workflow run>`; a local
+build gets run number 0, so any GitHub build is newer).
 
 ## Changing a patch
 
@@ -59,7 +74,12 @@ updates itself to plain T3 Code.
 
 ## GitHub Actions
 
-`.github/workflows/build.yml` runs daily. When there is a new T3 Code release (or the patches
-changed) it applies the patches, runs the tests of the patched files, builds the app, checks it
-for telemetry and publishes `F3-Code-arm64.zip` as a release. When a patch no longer applies it
-opens an issue instead.
+`.github/workflows/build.yml` checks every hour (and on a push of patches or scripts, or by hand
+with an optional T3 Code tag). When a T3 Code release has no F3 Code build yet, it applies the
+patches, runs the tests of the patched files, and builds macOS arm64 and x64 (on Apple silicon),
+Windows x64 and Linux x64 (on Ubuntu 24.04, as T3 Code does). Each build is checked for
+telemetry. Only when every platform built does it publish a release `f3-<T3 version>-<run>`
+with the four downloads and `f3-release.json`, and update the cask in
+[frankhommers/homebrew-tap](https://github.com/frankhommers/homebrew-tap) (with the `TAP_TOKEN`
+secret). A build by hand for an older T3 Code tag becomes a pre-release, which the app ignores.
+A failed build shows in the app's update pill; GitHub mails the failed run.
