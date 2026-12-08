@@ -76,8 +76,10 @@ jobs:
         include:
           - { key: mac-arm64, runner: macos-latest, platform: mac, arch: arm64, target: dir, asset: F3-Code-mac-arm64.zip }
           - { key: mac-x64, runner: macos-15-intel, platform: mac, arch: x64, target: dir, asset: F3-Code-mac-x64.zip }
-          - { key: win-x64, runner: windows-latest, platform: win, arch: x64, target: nsis, asset: F3-Code-win-x64-setup.exe }
-          - { key: linux-x64, runner: ubuntu-latest, platform: linux, arch: x64, target: AppImage, asset: F3-Code-linux-x86_64.AppImage }
+          # Windows builds on Linux, as T3 Code's own release does (a native Windows build packs files T3's checks refuse).
+          - { key: win-x64, runner: ubuntu-24.04, platform: win, arch: x64, target: nsis, asset: F3-Code-win-x64-setup.exe }
+          # Ubuntu 24.04: T3 Code's build refuses natives that need a newer glibc than 2.39.
+          - { key: linux-x64, runner: ubuntu-24.04, platform: linux, arch: x64, target: AppImage, asset: F3-Code-linux-x86_64.AppImage }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     defaults:
@@ -95,6 +97,16 @@ jobs:
       - name: Linux build packages
         if: matrix.platform == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config imagemagick libfuse2t64
+
+      - name: Windows cross-build tools
+        if: matrix.platform == 'win'
+        run: rustup target add x86_64-pc-windows-msvc
+
+      - name: Install cargo-xwin
+        if: matrix.platform == 'win'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-xwin
 
       - name: Apply patches
         run: scripts/apply.sh "$TAG"
@@ -121,6 +133,14 @@ jobs:
             apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts \
             apps/desktop/src/updates/UpstreamVersionCheck.test.ts \
             scripts/build-desktop-artifact.test.ts
+
+      - name: Build the Windows resource monitor
+        if: matrix.platform == 'win'
+        working-directory: work/t3code
+        run: |
+          cargo xwin build --locked --release --manifest-path native/resource-monitor/Cargo.toml \
+            --target x86_64-pc-windows-msvc
+          echo "T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR=true" >>"$GITHUB_ENV"
 
       - name: Build
         working-directory: work/t3code
