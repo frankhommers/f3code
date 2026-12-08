@@ -14,10 +14,10 @@ and metrics still go only to the endpoint you configure.
  4 files changed, 16 insertions(+), 89 deletions(-)
 
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index e431ee0c3..5df79a8e1 100644
+index 9211cd794..b7aa6848d 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -899,7 +899,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+@@ -907,7 +907,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
    Layer.provideMerge(TraceDiagnostics.layer),
    Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
    // Layers memoize by reference, so this is the same policy the settings layer reads.
@@ -166,10 +166,10 @@ index 9a969e682..9465c448c 100644
 -  );
 -}
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index 22b782453..191b760e5 100644
+index eaecc4702..c3a520b3d 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -1090,16 +1090,6 @@ const SETTINGS_SEARCH_ITEMS = [
+@@ -1098,16 +1098,6 @@ const SETTINGS_SEARCH_ITEMS = [
        msg("Top Span Names"),
      ],
    },

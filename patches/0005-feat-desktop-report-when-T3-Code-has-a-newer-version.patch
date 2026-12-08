@@ -430,7 +430,7 @@ index 2c410b6a1..20e3bd304 100644
        void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() =>
          setIsActionPending(false),
 diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
-index ed91db385..135b1b82f 100644
+index ea99e7f1d..75f74b292 100644
 --- a/packages/contracts/src/ipc.ts
 +++ b/packages/contracts/src/ipc.ts
 @@ -299,6 +299,8 @@ export interface DesktopUpdateState {
@@ -453,7 +453,7 @@ index ed91db385..135b1b82f 100644
  
  export const DesktopCliCommandStateSchema = Schema.Struct({
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index bf98b190b..56cecf19e 100644
+index 63e039013..d5a3c3e17 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -967,6 +967,8 @@ interface StagePackageJson {
@@ -465,7 +465,7 @@ index bf98b190b..56cecf19e 100644
    readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
    readonly private: true;
    readonly packageManager: string;
-@@ -4090,6 +4092,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4097,6 +4099,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
      version: appVersion,
      buildVersion: appVersion,
      t3codeCommitHash: commitHash,

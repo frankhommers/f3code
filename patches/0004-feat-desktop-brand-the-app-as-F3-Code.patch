@@ -16,7 +16,7 @@ lock with T3 Code and the two never run at once.
  5 files changed, 12 insertions(+), 11 deletions(-)
 
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index 97f4931a9..9cb1df56f 100644
+index 90dc65d43..1b36c8276 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -44,5 +44,5 @@
@@ -90,7 +90,7 @@ index 23e4a5ad7..22064d106 100644
      assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
      assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index a8ddf5bf4..bf98b190b 100644
+index be76b1fab..63e039013 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
@@ -102,7 +102,7 @@ index a8ddf5bf4..bf98b190b 100644
  const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
  
  const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
-@@ -2803,9 +2803,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+@@ -2807,9 +2807,7 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
  }
  
  export function resolveDesktopProductName(version: string): string {
