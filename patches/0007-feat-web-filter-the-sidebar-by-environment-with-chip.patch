@@ -1,0 +1,1175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 12:13:25 +0100
+Subject: [PATCH] feat(web): filter the sidebar by environment with chips
+
+With linked environments, the sidebar mixes every machine's threads.
+Chips under the sidebar header now narrow it: click one to show only
+that environment (click again for all), Shift-click to combine several,
+drag to reorder. Each chip shows how many threads work there. The choice
+and order are kept in local UI state; opening a thread from another
+environment clears the filter so its row shows.
+
+With one environment chosen, New thread starts there: in the open
+thread's project, or that project's copy on the environment; otherwise
+it opens New thread in... for that environment. A folder's + does the
+same. A chip's context menu opens New thread in... for its environment:
+the palette takes an optional environment and then lists only that
+environment's projects.
+
+Ported from T4 Code (imetn/t4code, MIT), without its Working shelf and
+environment label.
+---
+ apps/web/src/commandPaletteBus.ts             |   7 +-
+ .../CommandPalette.browser.test.tsx           |  18 ++
+ .../src/components/CommandPalette.logic.ts    |  14 +-
+ apps/web/src/components/CommandPalette.tsx    |  28 +-
+ apps/web/src/components/Sidebar.logic.test.ts |  28 +-
+ apps/web/src/components/Sidebar.logic.ts      |  26 ++
+ apps/web/src/components/Sidebar.tsx           | 196 ++++++++++++--
+ .../sidebar/SidebarEnvironmentFilter.tsx      | 245 ++++++++++++++++++
+ .../web/src/components/sidebar/routeReveal.ts |  25 +-
+ apps/web/src/i18n/translations/de.json        |   5 +-
+ apps/web/src/i18n/translations/en.json        |   5 +-
+ apps/web/src/i18n/translations/es.json        |   5 +-
+ apps/web/src/i18n/translations/fr.json        |   5 +-
+ apps/web/src/i18n/translations/ja.json        |   5 +-
+ apps/web/src/i18n/translations/ko.json        |   5 +-
+ apps/web/src/i18n/translations/pl.json        |   5 +-
+ apps/web/src/i18n/translations/pt-BR.json     |   5 +-
+ apps/web/src/i18n/translations/ru.json        |   5 +-
+ apps/web/src/i18n/translations/sv.json        |   5 +-
+ apps/web/src/i18n/translations/zh.json        |   5 +-
+ apps/web/src/uiStateStore.test.ts             |   6 +
+ apps/web/src/uiStateStore.ts                  |  34 +++
+ 22 files changed, 635 insertions(+), 47 deletions(-)
+ create mode 100644 apps/web/src/components/sidebar/SidebarEnvironmentFilter.tsx
+
+diff --git a/apps/web/src/commandPaletteBus.ts b/apps/web/src/commandPaletteBus.ts
+index b771eecd8..13e4e1c7a 100644
+--- a/apps/web/src/commandPaletteBus.ts
++++ b/apps/web/src/commandPaletteBus.ts
+@@ -14,6 +14,8 @@ export interface CommandPaletteLinkedThreads {
+ 
+ export interface CommandPaletteOpenDetail {
+   readonly open?: "add-project" | "new-thread-in";
++  /** With new-thread-in: list only this environment's projects. */
++  readonly environmentId?: EnvironmentId;
+   /** With add-project: the draft the new project is picked for. */
+   readonly draftId?: DraftId | null;
+   readonly query?: string;
+@@ -25,7 +27,10 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void
+   // store, it would pop a stale palette once the app shell mounts.
+   if (!isCommandPaletteMounted()) return;
+   if (detail.open === "new-thread-in") {
+-    dispatchCommandPalette({ _tag: "OpenNewThreadIn" });
++    dispatchCommandPalette({
++      _tag: "OpenNewThreadIn",
++      ...(detail.environmentId ? { environmentId: detail.environmentId } : {}),
++    });
+   } else if (detail.open === "add-project") {
+     dispatchCommandPalette({
+       _tag: "OpenAddProject",
+diff --git a/apps/web/src/components/CommandPalette.browser.test.tsx b/apps/web/src/components/CommandPalette.browser.test.tsx
+index 0d4497a8e..31faa9e79 100644
+--- a/apps/web/src/components/CommandPalette.browser.test.tsx
++++ b/apps/web/src/components/CommandPalette.browser.test.tsx
+@@ -165,6 +165,24 @@ describe("CommandPalette open intents", () => {
+     );
+   });
+ 
++  it("lists only one environment's projects when opened for it", async () => {
++    const remote = { ...makeProject("remote-api"), environmentId: EnvironmentId.make("remote") };
++    setup({ projects: [makeProject("server"), remote] });
++    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
++
++    openCommandPalette({ open: "new-thread-in", environmentId: EnvironmentId.make("remote") });
++    await expect.element(page.getByRole("option", { name: /remote-api/ })).toBeVisible();
++    await expect.element(page.getByRole("option", { name: /server/ })).not.toBeInTheDocument();
++    await page.getByRole("option", { name: /remote-api/ }).click();
++
++    await vi.waitFor(() =>
++      expect(entities.handleNewThread).toHaveBeenCalledWith({
++        environmentId: EnvironmentId.make("remote"),
++        projectId: ProjectId.make("remote-api"),
++      }),
++    );
++  });
++
+   it("shows the environment label on scratch threads without a project", async () => {
+     const environmentId = EnvironmentId.make("remote");
+     setup({
+diff --git a/apps/web/src/components/CommandPalette.logic.ts b/apps/web/src/components/CommandPalette.logic.ts
+index 86294d6d3..9b10d34b0 100644
+--- a/apps/web/src/components/CommandPalette.logic.ts
++++ b/apps/web/src/components/CommandPalette.logic.ts
+@@ -90,7 +90,12 @@ export interface WorkspaceFolderPickerTarget {
+ }
+ 
+ export type CommandPaletteOpenIntent =
+-  | { readonly kind: "new-thread-in" | "change-theme" }
++  | { readonly kind: "change-theme" }
++  | {
++      readonly kind: "new-thread-in";
++      /** Lists only the projects on this environment. */
++      readonly environmentId?: EnvironmentId;
++    }
+   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
+   | {
+       readonly kind: "add-project";
+@@ -123,7 +128,7 @@ export type CommandPaletteUiAction =
+       readonly linkedThreads?: CommandPaletteLinkedThreads;
+     }
+   | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
+-  | { readonly _tag: "OpenNewThreadIn" }
++  | { readonly _tag: "OpenNewThreadIn"; readonly environmentId?: EnvironmentId }
+   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
+   | { readonly _tag: "OpenChangeTheme" }
+   | {
+@@ -190,7 +195,10 @@ export function reduceCommandPaletteUiState(
+     case "OpenWorkspaceFolder":
+       return openWithIntent({ kind: "change-workspace-folder", target: action.target });
+     case "OpenNewThreadIn":
+-      return openWithIntent({ kind: "new-thread-in" });
++      return openWithIntent({
++        kind: "new-thread-in",
++        ...(action.environmentId ? { environmentId: action.environmentId } : {}),
++      });
+     case "OpenChangeTheme":
+       return openWithIntent({ kind: "change-theme" });
+   }
+diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
+index 60a7bbbdd..9633f3498 100644
+--- a/apps/web/src/components/CommandPalette.tsx
++++ b/apps/web/src/components/CommandPalette.tsx
+@@ -708,8 +708,30 @@ function OpenCommandPaletteDialog(props: {
+     defaultProjectRef,
+     handleNewThread,
+   });
++  // Opened for one environment, the palette offers only that environment's copies.
++  const [newThreadEnvironmentId] = useState(() =>
++    props.openIntent?.kind === "new-thread-in" ? (props.openIntent.environmentId ?? null) : null,
++  );
+   const projectPickerEntries = buildSidebarProjectPickerEntries({
+-    groups: pickableProjectGroups(projectGroups),
++    groups:
++      newThreadEnvironmentId === null
++        ? pickableProjectGroups(projectGroups)
++        : pickableProjectGroups(projectGroups).flatMap((group) => {
++            const memberProjects = group.memberProjects.filter(
++              (member) => member.environmentId === newThreadEnvironmentId,
++            );
++            return memberProjects.length === 0
++              ? []
++              : [
++                  {
++                    ...group,
++                    memberProjects,
++                    memberProjectRefs: group.memberProjectRefs.filter(
++                      (ref) => ref.environmentId === newThreadEnvironmentId,
++                    ),
++                  },
++                ];
++          }),
+     preferredProjectRef: contextualProjectRef,
+   });
+   const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
+@@ -877,7 +899,9 @@ function OpenCommandPaletteDialog(props: {
+   const currentProjectEnvironmentId =
+     activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
+   const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
+-  const scratchTargetEnvironmentId = scratchEnvironmentId(currentProjectEnvironmentId);
++  const scratchTargetEnvironmentId = scratchEnvironmentId(
++    newThreadEnvironmentId ?? currentProjectEnvironmentId,
++  );
+   const supportsTriage = (environmentId: EnvironmentId | null) =>
+     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
+       ?.environment.capabilities.triage === true;
+diff --git a/apps/web/src/components/Sidebar.logic.test.ts b/apps/web/src/components/Sidebar.logic.test.ts
+index eb39e6e37..00638c8f7 100644
+--- a/apps/web/src/components/Sidebar.logic.test.ts
++++ b/apps/web/src/components/Sidebar.logic.test.ts
+@@ -14,6 +14,7 @@ import {
+ } from "@t3tools/client-runtime/state/thread-status";
+ import {
+   shouldCreateNewThreadInCurrentProject,
++  resolveEnvironmentNewThreadProjectRef,
+   resolveScopedNewThreadProjectRef,
+   deleteSelectedThreadEntries,
+   getFallbackThreadIdAfterDelete,
+@@ -731,7 +732,7 @@ describe("resolveSidebarRouteReveal", () => {
+         delegatedUnderParent: new Set(),
+         findThread,
+       }),
+-    ).toEqual({ pendingKey: hiddenKey, widensScope: true });
++    ).toEqual({ pendingKey: hiddenKey, widensScope: true, widensEnvironmentScope: false });
+   });
+ });
+ 
+@@ -801,6 +802,31 @@ describe("shouldCreateNewThreadInCurrentProject", () => {
+   });
+ });
+ 
++describe("resolveEnvironmentNewThreadProjectRef", () => {
++  const local = { environmentId: "env-local", projectId: "api" };
++  const remote = { environmentId: "env-remote", projectId: "api-remote" };
++  const web = { environmentId: "env-local", projectId: "web" };
++  const groups = [{ memberProjectRefs: [local, remote] }, { memberProjectRefs: [web] }];
++
++  it("starts on the chosen environment in the open thread's project", () => {
++    expect(
++      resolveEnvironmentNewThreadProjectRef({ environmentId: "env-remote", groups, viewed: local }),
++    ).toBe(remote);
++    expect(
++      resolveEnvironmentNewThreadProjectRef({ environmentId: "env-local", groups, viewed: web }),
++    ).toBe(web);
++  });
++
++  it("finds nothing when the project has no copy on that environment", () => {
++    expect(
++      resolveEnvironmentNewThreadProjectRef({ environmentId: "env-remote", groups, viewed: web }),
++    ).toBeNull();
++    expect(
++      resolveEnvironmentNewThreadProjectRef({ environmentId: "env-remote", groups, viewed: null }),
++    ).toBeNull();
++  });
++});
++
+ describe("resolveScopedNewThreadProjectRef", () => {
+   const local = { environmentId: "env-local", projectId: "api" };
+   const remote = { environmentId: "env-remote", projectId: "api-remote" };
+diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
+index 488d16396..c8745fe0b 100644
+--- a/apps/web/src/components/Sidebar.logic.ts
++++ b/apps/web/src/components/Sidebar.logic.ts
+@@ -792,6 +792,32 @@ export function resolveScopedNewThreadProjectRef<
+   );
+ }
+ 
++/**
++ * With the sidebar narrowed to one environment, a new thread starts there: in the viewed
++ * thread's project when it lives there, else in that project's copy on the environment.
++ */
++export function resolveEnvironmentNewThreadProjectRef<
++  TRef extends { readonly environmentId: string; readonly projectId: string },
++>(input: {
++  environmentId: string;
++  groups: readonly { readonly memberProjectRefs: readonly TRef[] }[];
++  viewed: { readonly environmentId: string; readonly projectId: string } | null | undefined;
++}): TRef | null {
++  const { environmentId, groups, viewed } = input;
++  const isViewed = (ref: TRef) =>
++    viewed != null &&
++    ref.environmentId === viewed.environmentId &&
++    ref.projectId === viewed.projectId;
++  const group =
++    groups.find((candidate) => candidate.memberProjectRefs.some(isViewed)) ??
++    (groups.length === 1 ? groups[0] : undefined);
++  if (!group) return null;
++  const onEnvironment = group.memberProjectRefs.filter(
++    (ref) => ref.environmentId === environmentId,
++  );
++  return onEnvironment.find(isViewed) ?? onEnvironment[0] ?? null;
++}
++
+ export function orderItemsByPreferredIds<TItem, TId>(input: {
+   items: readonly TItem[];
+   preferredIds: readonly TId[];
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 8377ced3a..afafcf67e 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -118,6 +118,7 @@ import { readLocalApi } from "../localApi";
+ import { configuredHostedAppUrl } from "../hostedPairing";
+ import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+ import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
++import { SidebarEnvironmentFilter } from "./sidebar/SidebarEnvironmentFilter";
+ import {
+   buildProjectGroups,
+   groupIconFallbacks,
+@@ -218,6 +219,7 @@ import {
+   planSidebarThreadDrop,
+   reduceSidebarProjectScopeMenuState,
+   resolveAdjacentThreadId,
++  resolveEnvironmentNewThreadProjectRef,
+   resolveSidebarSweepKeys,
+   resolveSidebarDropTarget,
+   resolveSidebarDropVerb,
+@@ -404,6 +406,15 @@ interface SidebarThreadPartitionInput {
+   readonly clockKey: string;
+ }
+ 
++function countWorkingThreadsByEnvironment(threads: readonly EnvironmentThreadShell[]) {
++  const counts = new Map<EnvironmentId, number>();
++  for (const thread of threads) {
++    if (thread.archivedAt !== null || !isThreadWorking(thread)) continue;
++    counts.set(thread.environmentId, (counts.get(thread.environmentId) ?? 0) + 1);
++  }
++  return counts;
++}
++
+ function scrollSidebarToTop(content: HTMLElement | null) {
+   content?.closest("[data-slot=scroll-area-viewport]")?.scrollTo({ top: 0 });
+ }
+@@ -439,6 +450,7 @@ function routeThreadOnly(
+ function useSidebarThreads(input: {
+   readonly projectScopeKey: string | null;
+   readonly scopedProjectKeys: ReadonlySet<string> | null;
++  readonly scopedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
+   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
+   readonly connectedEnvironmentIds: readonly EnvironmentId[];
+   readonly optimisticDrop: SidebarOptimisticDrop | null;
+@@ -454,6 +466,7 @@ function useSidebarThreads(input: {
+   const {
+     projectScopeKey,
+     scopedProjectKeys,
++    scopedEnvironmentIds,
+     serverConfigs,
+     connectedEnvironmentIds,
+     optimisticDrop,
+@@ -523,7 +536,9 @@ function useSidebarThreads(input: {
+   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
+   const olderSettledShelf = useOlderSettledShelf({
+     scopes: resolveOlderSettledScopes({
+-      environmentIds: [...serverConfigs.keys()],
++      environmentIds: [...serverConfigs.keys()].filter(
++        (environmentId) => scopedEnvironmentIds === null || scopedEnvironmentIds.has(environmentId),
++      ),
+       scopedProjectKeys,
+     }),
+     expanded: settledShelfExpanded,
+@@ -1048,6 +1063,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const projectGroupsRef = useRef(projectGroups);
+   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
+   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
++  const persistedEnvironmentScopeIds = useUiStateStore((store) => store.sidebarEnvironmentScopeIds);
++  const setPersistedEnvironmentScopeIds = useUiStateStore(
++    (store) => store.setSidebarEnvironmentScopeIds,
++  );
++  const persistedEnvironmentOrder = useUiStateStore((store) => store.sidebarEnvironmentOrder);
++  const setPersistedEnvironmentOrder = useUiStateStore((store) => store.setSidebarEnvironmentOrder);
+   const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
+     reduceSidebarProjectScopeMenuState,
+     { open: false, query: "" },
+@@ -1128,6 +1149,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     setPersistedProjectScopeKeys(keys);
+     scrollSidebarToTop(sidebarContentRef.current);
+   };
++  const setEnvironmentScopeIds = (environmentIds: readonly string[]) => {
++    clearSelection();
++    setPersistedEnvironmentScopeIds(environmentIds);
++    scrollSidebarToTop(sidebarContentRef.current);
++  };
++  const filterEnvironments = orderItemsByPreferredIds({
++    items: [...environmentLabelById.entries()].map(([id, label]) => ({ id, label })),
++    preferredIds: persistedEnvironmentOrder,
++    getId: (environment) => environment.id,
++  });
++  const reorderFilterEnvironments = (orderedIds: readonly EnvironmentId[]) => {
++    const shown = new Set<string>(orderedIds);
++    setPersistedEnvironmentOrder([
++      ...orderedIds,
++      ...persistedEnvironmentOrder.filter((id) => !shown.has(id)),
++    ]);
++  };
++  // A stored environment that is gone, or the only one left, filters nothing.
++  const chosenEnvironmentScopeIds =
++    environmentLabelById.size > 1
++      ? persistedEnvironmentScopeIds.filter((id): id is EnvironmentId =>
++          environmentLabelById.has(id as EnvironmentId),
++        )
++      : [];
+   // A scope whose project is gone reads as all projects once every snapshot has
+   // loaded. The stored keys are left alone, so the scope returns with its project.
+   // An archived project's scope reads as all projects, matching the menu.
+@@ -1187,21 +1232,43 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   // scrolled away; a remount starts at the top, so each mount scrolls to the open
+   // thread once. Render decides the widening, so the first frame of the new route
+   // already lists the row; the active row's ref callback scrolls to it.
+-  const { widensScope: revealWidensScope } = resolveSidebarRouteReveal({
+-    reveal: routeReveal,
+-    routeKey: routeRevealKey,
+-    routeKeyInPlace,
+-    isSearching: isSearchingThreads,
+-    scopedProjectKeys: chosenScopeProjectKeys,
+-    delegatedUnderParent,
+-    // An unsent draft's key names no thread, so it never scans the list.
+-    findThread: (key) =>
+-      key === routeRowThreadKey
+-        ? threads.find((candidate) => threadShellKey(candidate) === key)
+-        : undefined,
+-  });
++  const { widensScope: revealWidensScope, widensEnvironmentScope: revealWidensEnvironmentScope } =
++    resolveSidebarRouteReveal({
++      reveal: routeReveal,
++      routeKey: routeRevealKey,
++      routeKeyInPlace,
++      isSearching: isSearchingThreads,
++      scopedProjectKeys: chosenScopeProjectKeys,
++      scopedEnvironmentIds:
++        chosenEnvironmentScopeIds.length === 0 ? null : new Set(chosenEnvironmentScopeIds),
++      delegatedUnderParent,
++      // An unsent draft's key names no thread, so it never scans the list.
++      findThread: (key) =>
++        key === routeRowThreadKey
++          ? threads.find((candidate) => threadShellKey(candidate) === key)
++          : undefined,
++    });
+   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
+-  const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
++  const environmentScopeIds = revealWidensEnvironmentScope ? [] : chosenEnvironmentScopeIds;
++  const scopedEnvironmentIds =
++    environmentScopeIds.length === 0 ? null : new Set<EnvironmentId>(environmentScopeIds);
++  const projectScopeKey =
++    projectScopeKeys.length === 0 && environmentScopeIds.length === 0
++      ? null
++      : `${projectScopeKeys.join("\n")}\0${environmentScopeIds.join(",")}`;
++  // Click shows one environment (again: all); Shift-click adds or removes one.
++  const toggleEnvironmentScopeId = (environmentId: EnvironmentId, multiSelect: boolean) => {
++    const selected = environmentScopeIds.includes(environmentId);
++    if (multiSelect) {
++      setEnvironmentScopeIds(
++        selected
++          ? environmentScopeIds.filter((candidate) => candidate !== environmentId)
++          : [...environmentScopeIds, environmentId],
++      );
++      return;
++    }
++    setEnvironmentScopeIds(selected && environmentScopeIds.length === 1 ? [] : [environmentId]);
++  };
+   const toggleProjectScopeKey = (key: string) =>
+     setProjectScopeKeys(
+       projectScopeKeys.includes(key)
+@@ -1212,12 +1279,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   // scope. Route changes arrive from history, links and the palette, and only this
+   // component holds the project groups that decide a widening, so no single
+   // navigation handler can make the write.
+-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a route reveal's widened project scope back to the persisted sidebar scope and clears selection
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a route reveal's widened project or environment scope back to the persisted sidebar scope and clears selection
+   useEffect(() => {
+-    if (!revealWidensScope) return;
++    if (!revealWidensScope && !revealWidensEnvironmentScope) return;
+     clearSelection();
+-    setPersistedProjectScopeKeys([]);
+-  }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
++    if (revealWidensScope) setPersistedProjectScopeKeys([]);
++    if (revealWidensEnvironmentScope) setPersistedEnvironmentScopeIds([]);
++  }, [
++    clearSelection,
++    revealWidensEnvironmentScope,
++    revealWidensScope,
++    setPersistedEnvironmentScopeIds,
++    setPersistedProjectScopeKeys,
++  ]);
+   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
+   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
+   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
+@@ -1257,7 +1331,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           }),
+         )
+       : undefined;
+-  const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
++  const searchEnvironmentIds =
++    scopedEnvironmentIds === null
++      ? connectedEnvironmentIds
++      : connectedEnvironmentIds.filter((environmentId) => scopedEnvironmentIds.has(environmentId));
++  const threadSearch = useThreadSearch(searchEnvironmentIds, threadSearchQuery, {
+     ...(scopedProjectGroups.length === 0
+       ? {}
+       : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
+@@ -1305,6 +1383,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   );
+   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
+     if (isMobile) setOpenMobile(false);
++    const [onlyEnvironmentId, ...otherEnvironmentIds] = environmentScopeIds;
++    const environmentProjectRef =
++      onlyEnvironmentId && otherEnvironmentIds.length === 0
++        ? resolveEnvironmentNewThreadProjectRef({
++            environmentId: onlyEnvironmentId,
++            groups: [group],
++            viewed: newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
++          })
++        : null;
++    if (environmentProjectRef) {
++      void handleNewThread(environmentProjectRef);
++      return;
++    }
+     const [entry] = buildSidebarProjectPickerEntries({
+       groups: [group],
+       preferredProjectRef: resolveThreadActionProjectRef({
+@@ -1315,6 +1406,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     const target = entry?.targetProject ?? group;
+     void handleNewThread(scopeProjectRef(target.environmentId, target.id));
+   });
++  const handleEnvironmentChipContextMenu = useStableCallback(
++    (
++      environmentId: EnvironmentId,
++      position: { x: number; y: number },
++      source: ContextMenuSource,
++    ) => {
++      const api = readLocalApi();
++      if (!api) return;
++      void (async () => {
++        const clicked = await settlePromise(() =>
++          api.contextMenu.show(
++            [{ id: "new-thread-in", label: gt`New thread in…`, icon: "message-square-plus" }],
++            position,
++            source,
++          ),
++        );
++        if (clicked._tag === "Failure" || clicked.value !== "new-thread-in") return;
++        if (isMobile) setOpenMobile(false);
++        openCommandPalette({ open: "new-thread-in", environmentId });
++      })();
++    },
++  );
+   const handleProjectFolderContextMenu = useStableCallback(
+     (
+       group: SidebarProjectSnapshot,
+@@ -1400,18 +1513,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   } = useSidebarThreads({
+     projectScopeKey,
+     scopedProjectKeys,
++    scopedEnvironmentIds,
+     serverConfigs,
+     connectedEnvironmentIds,
+     optimisticDrop,
+-    threads: listedThreads,
++    threads:
++      scopedEnvironmentIds === null
++        ? listedThreads
++        : listedThreads.filter((thread) => scopedEnvironmentIds.has(thread.environmentId)),
+     delegatedUnderParent,
+     routeRowThreadKey,
+     departingThreadKey,
+     folderGroups: boringSidebarEnabled
+-      ? scopedProjectGroups.length === 0
+-        ? // An archived project keeps a folder for its active threads, below the rest.
+-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+-        : scopedProjectGroups
++      ? (scopedProjectGroups.length === 0
++          ? // An archived project keeps a folder for its active threads, below the rest.
++            [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
++          : scopedProjectGroups
++        ).filter(
++          (group) =>
++            scopedEnvironmentIds === null ||
++            group.memberProjectRefs.some((ref) => scopedEnvironmentIds.has(ref.environmentId)),
++        )
+       : null,
+     keepEmptyFolders: (group) =>
+       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+@@ -3242,6 +3364,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     : null;
+ 
+   const handleNewThreadClick = (event?: ReactMouseEvent) => {
++    const [onlyEnvironmentId, ...otherEnvironmentIds] = environmentScopeIds;
++    if (!event?.shiftKey && onlyEnvironmentId && otherEnvironmentIds.length === 0) {
++      const environmentProjectRef = resolveEnvironmentNewThreadProjectRef({
++        environmentId: onlyEnvironmentId,
++        groups: scopedProjectGroups.length > 0 ? scopedProjectGroups : scopeGroups,
++        viewed: newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
++      });
++      if (isMobile) setOpenMobile(false);
++      if (environmentProjectRef) void handleNewThread(environmentProjectRef);
++      else openCommandPalette({ open: "new-thread-in", environmentId: onlyEnvironmentId });
++      return;
++    }
+     const scopedProjectRef = resolveScopedNewThreadProjectRef({
+       shiftKey: event?.shiftKey ?? false,
+       // The folder sidebar's header button always opens the picker.
+@@ -3555,6 +3689,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+               activeSearchResultIndex={activeSearchResultIndex}
+               onClearSearch={clearThreadSearch}
+             />
++            {filterEnvironments.length > 1 ? (
++              <SidebarEnvironmentFilter
++                environments={filterEnvironments}
++                selectedIds={environmentScopeIds}
++                machineById={environmentMachineById}
++                workingCountById={countWorkingThreadsByEnvironment(listedThreads)}
++                onSelectAll={() => setEnvironmentScopeIds([])}
++                onToggle={toggleEnvironmentScopeId}
++                onReorder={reorderFilterEnvironments}
++                onContextMenu={handleEnvironmentChipContextMenu}
++              />
++            ) : null}
+           </SidebarGroup>
+         }
+       >
+diff --git a/apps/web/src/components/sidebar/SidebarEnvironmentFilter.tsx b/apps/web/src/components/sidebar/SidebarEnvironmentFilter.tsx
+new file mode 100644
+index 000000000..c6d459148
+--- /dev/null
++++ b/apps/web/src/components/sidebar/SidebarEnvironmentFilter.tsx
+@@ -0,0 +1,245 @@
++import type { ContextMenuSource, EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
++import {
++  closestCenter,
++  DndContext,
++  MouseSensor,
++  TouchSensor,
++  useSensor,
++  useSensors,
++  type DragEndEvent,
++} from "@dnd-kit/core";
++import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from "@dnd-kit/modifiers";
++import {
++  arrayMove,
++  horizontalListSortingStrategy,
++  SortableContext,
++  useSortable,
++} from "@dnd-kit/sortable";
++import { CSS } from "@dnd-kit/utilities";
++import { T, useGT } from "gt-react";
++import { useEffect, useRef, useState } from "react";
++
++import { contextMenuSourceOf } from "../../contextMenuSource";
++import { useStableCallback } from "../../hooks/useStableCallback";
++import { cn } from "../../lib/utils";
++import { observeResize } from "../../lib/observeResize";
++import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
++import { Button } from "../ui/button";
++
++export interface SidebarFilterEnvironment {
++  readonly id: EnvironmentId;
++  readonly label: string;
++}
++
++type EnvironmentChipContextMenu = (
++  environmentId: EnvironmentId,
++  position: { x: number; y: number },
++  source: ContextMenuSource,
++) => void;
++
++const SCROLL_EDGE_TOLERANCE = 2;
++const MOUSE_SENSOR_OPTIONS = { activationConstraint: { distance: 5 } };
++const TOUCH_SENSOR_OPTIONS = { activationConstraint: { delay: 250, tolerance: 5 } };
++const DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
++
++function SortableEnvironmentChip(props: {
++  environment: SidebarFilterEnvironment;
++  machineKind: EnvironmentMachineKind;
++  isSelected: boolean;
++  workingCount: number;
++  onToggle: (environmentId: EnvironmentId, multiSelect: boolean) => void;
++  onContextMenu: EnvironmentChipContextMenu;
++}) {
++  const { environment, machineKind, isSelected, workingCount, onToggle, onContextMenu } = props;
++  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
++    id: environment.id,
++  });
++  return (
++    <div
++      ref={setNodeRef}
++      style={{ transform: CSS.Translate.toString(transform), transition }}
++      className={cn(
++        "shrink-0 touch-pan-x",
++        isDragging
++          ? "relative z-10 opacity-75 [&>button]:cursor-grabbing"
++          : "[&>button]:cursor-grab [&>button]:active:cursor-grabbing",
++      )}
++      {...listeners}
++    >
++      <Button
++        type="button"
++        size="compact"
++        variant={isSelected ? "outline" : "ghost-muted"}
++        aria-pressed={isSelected}
++        className="shrink-0"
++        onClick={(event) => onToggle(environment.id, event.shiftKey)}
++        onContextMenu={(event) => {
++          event.preventDefault();
++          onContextMenu(
++            environment.id,
++            { x: event.clientX, y: event.clientY },
++            contextMenuSourceOf(event),
++          );
++        }}
++      >
++        <EnvironmentMachineIcon kind={machineKind} className="size-3.5 shrink-0" />
++        <span className="max-w-28 truncate">{environment.label}</span>
++        {workingCount > 0 ? (
++          <span className="inline-flex size-4 items-center justify-center rounded-full bg-info/15 text-3xs font-semibold text-info tabular-nums">
++            {workingCount}
++          </span>
++        ) : null}
++      </Button>
++    </div>
++  );
++}
++
++/**
++ * Chips that narrow the sidebar to one or more environments. Click picks one, Shift-click adds
++ * or removes one, dragging a chip reorders them and its context menu starts a thread there.
++ */
++export function SidebarEnvironmentFilter(props: {
++  environments: readonly SidebarFilterEnvironment[];
++  selectedIds: readonly EnvironmentId[];
++  machineById: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
++  workingCountById: ReadonlyMap<EnvironmentId, number>;
++  onSelectAll: () => void;
++  onToggle: (environmentId: EnvironmentId, multiSelect: boolean) => void;
++  onReorder: (orderedIds: readonly EnvironmentId[]) => void;
++  onContextMenu: EnvironmentChipContextMenu;
++}) {
++  const gt = useGT();
++  const { environments, selectedIds, machineById, workingCountById, onSelectAll, onToggle } = props;
++  const scrollerRef = useRef<HTMLDivElement | null>(null);
++  const contentRef = useRef<HTMLDivElement | null>(null);
++  // A drag ends with a click on the chip; that click must not toggle it.
++  const suppressNextClickRef = useRef(false);
++  const [edges, setEdges] = useState({ left: false, right: false });
++  const sensors = useSensors(
++    useSensor(MouseSensor, MOUSE_SENSOR_OPTIONS),
++    useSensor(TouchSensor, TOUCH_SENSOR_OPTIONS),
++  );
++  const environmentIds = environments.map((environment) => environment.id);
++
++  const updateEdges = useStableCallback(() => {
++    const scroller = scrollerRef.current;
++    if (!scroller) return;
++    const overflow = scroller.scrollWidth - scroller.clientWidth > SCROLL_EDGE_TOLERANCE;
++    const left = overflow && scroller.scrollLeft > SCROLL_EDGE_TOLERANCE;
++    const right =
++      overflow &&
++      scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - SCROLL_EDGE_TOLERANCE;
++    setEdges((current) =>
++      current.left === left && current.right === right ? current : { left, right },
++    );
++  });
++
++  // A vertical wheel scrolls the chips sideways, which needs a non-passive listener.
++  const handleWheel = useStableCallback((event: WheelEvent) => {
++    const scroller = scrollerRef.current;
++    if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return;
++    if (event.deltaY === 0 || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
++    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientWidth : 1;
++    scroller.scrollLeft += event.deltaY * unit;
++    event.preventDefault();
++    updateEdges();
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the chip row's overflow and binds a non-passive wheel listener
++  useEffect(() => {
++    const scroller = scrollerRef.current;
++    const content = contentRef.current;
++    if (!scroller) return;
++    const stopObserving = observeResize(content ? [scroller, content] : scroller, updateEdges);
++    scroller.addEventListener("wheel", handleWheel, { passive: false });
++    return () => {
++      stopObserving();
++      scroller.removeEventListener("wheel", handleWheel);
++    };
++  }, [handleWheel, updateEdges]);
++
++  const handleDragEnd = ({ active, over }: DragEndEvent) => {
++    // The click follows pointerup in the same task, so the reset waits for the next one.
++    window.setTimeout(() => {
++      suppressNextClickRef.current = false;
++    }, 0);
++    if (!over || active.id === over.id) return;
++    const from = environmentIds.indexOf(active.id as EnvironmentId);
++    const to = environmentIds.indexOf(over.id as EnvironmentId);
++    if (from < 0 || to < 0) return;
++    props.onReorder(arrayMove(environmentIds, from, to));
++  };
++
++  return (
++    <div
++      role="group"
++      aria-label={gt`Filter by environment`}
++      className="mt-2 flex items-center gap-1.5"
++    >
++      <Button
++        type="button"
++        size="compact"
++        variant={selectedIds.length === 0 ? "outline" : "ghost-muted"}
++        aria-pressed={selectedIds.length === 0}
++        className="mb-0.5 shrink-0"
++        onClick={onSelectAll}
++      >
++        <T>All</T>
++      </Button>
++      <div className="relative min-w-0 flex-1">
++        <div
++          ref={scrollerRef}
++          onScroll={updateEdges}
++          onClickCapture={(event) => {
++            if (!suppressNextClickRef.current) return;
++            suppressNextClickRef.current = false;
++            event.preventDefault();
++            event.stopPropagation();
++          }}
++          className="flex flex-nowrap items-center overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
++        >
++          <div ref={contentRef} className="flex w-max flex-nowrap items-center gap-1.5">
++            <DndContext
++              sensors={sensors}
++              collisionDetection={closestCenter}
++              modifiers={DRAG_MODIFIERS}
++              onDragStart={() => {
++                suppressNextClickRef.current = true;
++              }}
++              onDragEnd={handleDragEnd}
++              onDragCancel={() => {
++                suppressNextClickRef.current = false;
++              }}
++            >
++              <SortableContext items={environmentIds} strategy={horizontalListSortingStrategy}>
++                {environments.map((environment) => (
++                  <SortableEnvironmentChip
++                    key={environment.id}
++                    environment={environment}
++                    machineKind={machineById.get(environment.id) ?? "desktop"}
++                    isSelected={selectedIds.includes(environment.id)}
++                    workingCount={workingCountById.get(environment.id) ?? 0}
++                    onToggle={onToggle}
++                    onContextMenu={props.onContextMenu}
++                  />
++                ))}
++              </SortableContext>
++            </DndContext>
++          </div>
++        </div>
++        {edges.left ? (
++          <div
++            aria-hidden
++            className="pointer-events-none absolute inset-y-0 left-0 z-20 w-6 bg-linear-to-r from-sidebar to-transparent"
++          />
++        ) : null}
++        {edges.right ? (
++          <div
++            aria-hidden
++            className="pointer-events-none absolute inset-y-0 right-0 z-20 w-6 bg-linear-to-l from-sidebar to-transparent"
++          />
++        ) : null}
++      </div>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/sidebar/routeReveal.ts b/apps/web/src/components/sidebar/routeReveal.ts
+index fb7a78022..148821461 100644
+--- a/apps/web/src/components/sidebar/routeReveal.ts
++++ b/apps/web/src/components/sidebar/routeReveal.ts
+@@ -116,11 +116,23 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
+   readonly routeKeyInPlace: boolean;
+   readonly isSearching: boolean;
+   readonly scopedProjectKeys: ReadonlySet<string> | null;
++  readonly scopedEnvironmentIds?: ReadonlySet<string> | null;
+   readonly delegatedUnderParent: ReadonlySet<string>;
+   readonly findThread: (key: string) => T | undefined;
+-}): { readonly pendingKey: string | null; readonly widensScope: boolean } {
+-  const { reveal, routeKey, isSearching, scopedProjectKeys, delegatedUnderParent, findThread } =
+-    input;
++}): {
++  readonly pendingKey: string | null;
++  readonly widensScope: boolean;
++  readonly widensEnvironmentScope: boolean;
++} {
++  const {
++    reveal,
++    routeKey,
++    isSearching,
++    scopedProjectKeys,
++    scopedEnvironmentIds = null,
++    delegatedUnderParent,
++    findThread,
++  } = input;
+   const pendingKey = pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
+   // Search results replace the thread list; the reveal waits for it to return.
+   const thread = pendingKey === null || isSearching ? undefined : findThread(pendingKey);
+@@ -130,5 +142,10 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
+     filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent }).length ===
+       0 &&
+     filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
+-  return { pendingKey, widensScope };
++  const widensEnvironmentScope =
++    thread !== undefined &&
++    scopedEnvironmentIds !== null &&
++    !scopedEnvironmentIds.has(thread.environmentId) &&
++    filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
++  return { pendingKey, widensScope, widensEnvironmentScope };
+ }
+diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
+index 5f17ee384..9fed1c56b 100644
+--- a/apps/web/src/i18n/translations/de.json
++++ b/apps/web/src/i18n/translations/de.json
+@@ -23105,5 +23105,8 @@
+   "b04d07a7e53f477b": "Das OpenRouter-Modell, das dein Diktat transkribiert.",
+   "e7099a2abf7a2773": "tts text to speech sprachausgabe vorlesen sprechen stimme wiedergabe Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["Pull Requests ", ["references"], " werden beobachtet"],
+-  "8aa9ad39cfb09049": "Das Relay begrenzt Agentenaktivitäts-Updates von dieser Umgebung."
++  "8aa9ad39cfb09049": "Das Relay begrenzt Agentenaktivitäts-Updates von dieser Umgebung.",
++  "144c36399c2bc6d0": "Nach Umgebung filtern",
++  "a65ad03dda72be9a": "Alle",
++  "255cee0e782b345c": "Neuer Thread in…"
+ }
+diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
+index 69445015e..db8ca4128 100644
+--- a/apps/web/src/i18n/translations/en.json
++++ b/apps/web/src/i18n/translations/en.json
+@@ -22744,5 +22744,8 @@
+   "b04d07a7e53f477b": "The OpenRouter model that transcribes your dictation.",
+   "e7099a2abf7a2773": "tts text to speech speak read aloud Grok OpenRouter ElevenLabs voice playback",
+   "9cbfb8fc9be6b579": ["Watching pull requests ", ["references"]],
+-  "8aa9ad39cfb09049": "Relay is limiting agent activity updates from this environment."
++  "8aa9ad39cfb09049": "Relay is limiting agent activity updates from this environment.",
++  "144c36399c2bc6d0": "Filter by environment",
++  "a65ad03dda72be9a": "All",
++  "255cee0e782b345c": "New thread in…"
+ }
+diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
+index 337690bb0..f8860b2ed 100644
+--- a/apps/web/src/i18n/translations/es.json
++++ b/apps/web/src/i18n/translations/es.json
+@@ -23030,5 +23030,8 @@
+   "b04d07a7e53f477b": "El modelo de OpenRouter que transcribe tu dictado.",
+   "e7099a2abf7a2773": "tts texto a voz hablar leer en voz alta voz reproducción Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["Siguiendo las solicitudes de incorporación ", ["references"]],
+-  "8aa9ad39cfb09049": "El relay está limitando las actualizaciones de actividad del agente de este entorno."
++  "8aa9ad39cfb09049": "El relay está limitando las actualizaciones de actividad del agente de este entorno.",
++  "144c36399c2bc6d0": "Filtrar por entorno",
++  "a65ad03dda72be9a": "Todos",
++  "255cee0e782b345c": "Nuevo hilo en…"
+ }
+diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
+index d70b0afd1..ebf1fa45c 100644
+--- a/apps/web/src/i18n/translations/fr.json
++++ b/apps/web/src/i18n/translations/fr.json
+@@ -23141,5 +23141,8 @@
+   "b04d07a7e53f477b": "Le modèle OpenRouter qui transcrit votre dictée.",
+   "e7099a2abf7a2773": "tts synthèse vocale parler lecture à voix haute voix lecture Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["Suivi des demandes de fusion ", ["references"]],
+-  "8aa9ad39cfb09049": "Le relais limite les mises à jour d'activité de l'agent provenant de cet environnement."
++  "8aa9ad39cfb09049": "Le relais limite les mises à jour d'activité de l'agent provenant de cet environnement.",
++  "144c36399c2bc6d0": "Filtrer par environnement",
++  "a65ad03dda72be9a": "Tous",
++  "255cee0e782b345c": "Nouveau fil dans…"
+ }
+diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
+index 4330c9d28..529916f42 100644
+--- a/apps/web/src/i18n/translations/ja.json
++++ b/apps/web/src/i18n/translations/ja.json
+@@ -22020,5 +22020,8 @@
+   "b04d07a7e53f477b": "音声入力を文字起こしする OpenRouter のモデル。",
+   "e7099a2abf7a2773": "tts 音声合成 読み上げ 音声 再生 Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["プルリクエスト ", ["references"], " を監視中"],
+-  "8aa9ad39cfb09049": "リレーがこの環境からのエージェントアクティビティの更新を制限しています。"
++  "8aa9ad39cfb09049": "リレーがこの環境からのエージェントアクティビティの更新を制限しています。",
++  "144c36399c2bc6d0": "環境で絞り込む",
++  "a65ad03dda72be9a": "すべて",
++  "255cee0e782b345c": "新しいスレッドの場所…"
+ }
+diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
+index 8eb7408c0..8818c7076 100644
+--- a/apps/web/src/i18n/translations/ko.json
++++ b/apps/web/src/i18n/translations/ko.json
+@@ -21853,5 +21853,8 @@
+   "b04d07a7e53f477b": "받아쓰기를 전사하는 OpenRouter 모델입니다.",
+   "e7099a2abf7a2773": "tts 텍스트 음성 변환 소리 내어 읽기 음성 재생 Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["풀 리퀘스트 ", ["references"], " 감시 중"],
+-  "8aa9ad39cfb09049": "릴레이가 이 환경의 에이전트 활동 업데이트를 제한하고 있습니다."
++  "8aa9ad39cfb09049": "릴레이가 이 환경의 에이전트 활동 업데이트를 제한하고 있습니다.",
++  "144c36399c2bc6d0": "환경별 필터",
++  "a65ad03dda72be9a": "전체",
++  "255cee0e782b345c": "새 스레드 위치…"
+ }
+diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
+index 09f52dca2..3370a88ae 100644
+--- a/apps/web/src/i18n/translations/pl.json
++++ b/apps/web/src/i18n/translations/pl.json
+@@ -24671,5 +24671,8 @@
+   "b04d07a7e53f477b": "Model OpenRouter, który transkrybuje Twoje dyktowanie.",
+   "e7099a2abf7a2773": "tts text to speech synteza mowy czytanie na głos czytaj mów głos odtwarzanie Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["Obserwowanie pull requestów ", ["references"]],
+-  "8aa9ad39cfb09049": "Relay ogranicza aktualizacje aktywności agenta z tego środowiska."
++  "8aa9ad39cfb09049": "Relay ogranicza aktualizacje aktywności agenta z tego środowiska.",
++  "144c36399c2bc6d0": "Filtruj według środowiska",
++  "a65ad03dda72be9a": "Wszystkie",
++  "255cee0e782b345c": "Nowy wątek w…"
+ }
+diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
+index 653c83ab7..db45ac184 100644
+--- a/apps/web/src/i18n/translations/pt-BR.json
++++ b/apps/web/src/i18n/translations/pt-BR.json
+@@ -23046,5 +23046,8 @@
+   "b04d07a7e53f477b": "O modelo do OpenRouter que transcreve seu ditado.",
+   "e7099a2abf7a2773": "tts texto para fala ler em voz alta voz reprodução Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["Monitorando os pull requests ", ["references"]],
+-  "8aa9ad39cfb09049": "O relay está limitando as atualizações de atividade do agente deste ambiente."
++  "8aa9ad39cfb09049": "O relay está limitando as atualizações de atividade do agente deste ambiente.",
++  "144c36399c2bc6d0": "Filtrar por ambiente",
++  "a65ad03dda72be9a": "Todos",
++  "255cee0e782b345c": "Novo thread em…"
+ }
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+index ecf9b7255..c410c6fa9 100644
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -24509,5 +24509,8 @@
+   "b04d07a7e53f477b": "Модель OpenRouter, которая расшифровывает ваш диктант.",
+   "e7099a2abf7a2773": "tts синтез речи озвучка чтение вслух голос воспроизведение Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["Отслеживание пул-реквестов ", ["references"]],
+-  "8aa9ad39cfb09049": "Relay ограничивает обновления активности агента из этой среды."
++  "8aa9ad39cfb09049": "Relay ограничивает обновления активности агента из этой среды.",
++  "144c36399c2bc6d0": "Фильтр по окружению",
++  "a65ad03dda72be9a": "Все",
++  "255cee0e782b345c": "Новый тред в…"
+ }
+diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
+index 1be5b5f26..e8e2ebcf3 100644
+--- a/apps/web/src/i18n/translations/sv.json
++++ b/apps/web/src/i18n/translations/sv.json
+@@ -22879,5 +22879,8 @@
+   "b04d07a7e53f477b": "OpenRouter-modellen som transkriberar din diktering.",
+   "e7099a2abf7a2773": "tts text till tal uppläsning läs upp röst uppspelning Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["Bevakar pull requests ", ["references"]],
+-  "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön."
++  "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön.",
++  "144c36399c2bc6d0": "Filtrera efter miljö",
++  "a65ad03dda72be9a": "Alla",
++  "255cee0e782b345c": "Ny tråd i…"
+ }
+diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
+index 383c316f2..35c6c6fc7 100644
+--- a/apps/web/src/i18n/translations/zh.json
++++ b/apps/web/src/i18n/translations/zh.json
+@@ -21472,5 +21472,8 @@
+   "b04d07a7e53f477b": "用于转写你的听写内容的 OpenRouter 模型。",
+   "e7099a2abf7a2773": "tts 文字转语音 朗读 语音 播放 Grok OpenRouter ElevenLabs",
+   "9cbfb8fc9be6b579": ["正在监视拉取请求 ", ["references"]],
+-  "8aa9ad39cfb09049": "中继正在限制来自此环境的智能体活动更新。"
++  "8aa9ad39cfb09049": "中继正在限制来自此环境的智能体活动更新。",
++  "144c36399c2bc6d0": "按环境筛选",
++  "a65ad03dda72be9a": "全部",
++  "255cee0e782b345c": "新建会话于…"
+ }
+diff --git a/apps/web/src/uiStateStore.test.ts b/apps/web/src/uiStateStore.test.ts
+index eb18176ac..7076ffd81 100644
+--- a/apps/web/src/uiStateStore.test.ts
++++ b/apps/web/src/uiStateStore.test.ts
+@@ -17,6 +17,8 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
+     projectExpandedById: {},
+     projectOrder: [],
+     sidebarProjectScopeKeys: [],
++    sidebarEnvironmentScopeIds: [],
++    sidebarEnvironmentOrder: [],
+     threadLastVisitedAtById: {},
+     defaultAdvertisedEndpointKey: null,
+     pullRequestMergeMethod: "merge",
+@@ -87,6 +89,8 @@ describe("parsePersistedState", () => {
+       },
+       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+       sidebarProjectScopeKeys: [],
++      sidebarEnvironmentScopeIds: [],
++      sidebarEnvironmentOrder: [],
+       pullRequestMergeMethod: "merge",
+     });
+   });
+@@ -153,6 +157,8 @@ describe("uiStateStore persistence", () => {
+       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+       sidebarProjectScopeKeys: [],
+       sidebarProjectScopeKey: null,
++      sidebarEnvironmentScopeIds: [],
++      sidebarEnvironmentOrder: [],
+       pullRequestMergeMethod: "merge",
+     });
+     expect(parsePersistedState(persisted)).toEqual({
+diff --git a/apps/web/src/uiStateStore.ts b/apps/web/src/uiStateStore.ts
+index 8cd592e2c..8a91bbf54 100644
+--- a/apps/web/src/uiStateStore.ts
++++ b/apps/web/src/uiStateStore.ts
+@@ -28,6 +28,8 @@ export interface PersistedUiState {
+   defaultAdvertisedEndpointKey?: string | null;
+   sidebarProjectScopeKey?: string | null;
+   sidebarProjectScopeKeys?: string[];
++  sidebarEnvironmentScopeIds?: string[];
++  sidebarEnvironmentOrder?: string[];
+   pullRequestMergeMethod?: string;
+ }
+ 
+@@ -35,6 +37,8 @@ export interface UiProjectState {
+   projectExpandedById: Record<string, boolean>;
+   projectOrder: string[];
+   sidebarProjectScopeKeys: string[];
++  sidebarEnvironmentScopeIds: string[];
++  sidebarEnvironmentOrder: string[];
+ }
+ 
+ export interface UiThreadState {
+@@ -56,6 +60,8 @@ const initialState: UiState = {
+   projectExpandedById: {},
+   projectOrder: [],
+   sidebarProjectScopeKeys: [],
++  sidebarEnvironmentScopeIds: [],
++  sidebarEnvironmentOrder: [],
+   threadLastVisitedAtById: {},
+   defaultAdvertisedEndpointKey: null,
+   pullRequestMergeMethod: "merge",
+@@ -144,6 +150,8 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
+     sidebarProjectScopeKeys: sanitizeStringArray(
+       parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
+     ),
++    sidebarEnvironmentScopeIds: sanitizeStringArray(parsed.sidebarEnvironmentScopeIds),
++    sidebarEnvironmentOrder: sanitizeStringArray(parsed.sidebarEnvironmentOrder),
+     pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
+       ? parsed.pullRequestMergeMethod
+       : initialState.pullRequestMergeMethod,
+@@ -190,6 +198,8 @@ export function persistState(state: UiState): void {
+           state.sidebarProjectScopeKeys.length === 1
+             ? (state.sidebarProjectScopeKeys[0] ?? null)
+             : null,
++        sidebarEnvironmentScopeIds: state.sidebarEnvironmentScopeIds,
++        sidebarEnvironmentOrder: state.sidebarEnvironmentOrder,
+         pullRequestMergeMethod: state.pullRequestMergeMethod,
+       } satisfies PersistedUiState),
+     );
+@@ -277,6 +287,24 @@ function setSidebarProjectScopeKeys(state: UiState, projectKeys: readonly string
+   };
+ }
+ 
++function sameStrings(left: readonly string[], right: readonly string[]): boolean {
++  return left.length === right.length && left.every((value, index) => value === right[index]);
++}
++
++function setSidebarEnvironmentScopeIds(state: UiState, environmentIds: readonly string[]): UiState {
++  const nextIds = sanitizeStringArray(environmentIds);
++  return sameStrings(nextIds, state.sidebarEnvironmentScopeIds)
++    ? state
++    : { ...state, sidebarEnvironmentScopeIds: nextIds };
++}
++
++function setSidebarEnvironmentOrder(state: UiState, environmentIds: readonly string[]): UiState {
++  const nextIds = sanitizeStringArray(environmentIds);
++  return sameStrings(nextIds, state.sidebarEnvironmentOrder)
++    ? state
++    : { ...state, sidebarEnvironmentOrder: nextIds };
++}
++
+ function setPullRequestMergeMethod(state: UiState, method: PullRequestMergeMethod): UiState {
+   return state.pullRequestMergeMethod === method
+     ? state
+@@ -365,6 +393,8 @@ interface UiStateStore extends UiState {
+   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
+   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
+   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
++  setSidebarEnvironmentScopeIds: (environmentIds: readonly string[]) => void;
++  setSidebarEnvironmentOrder: (environmentIds: readonly string[]) => void;
+   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
+   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
+   reorderProjects: (
+@@ -384,6 +414,10 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
+     set((state) => setDefaultAdvertisedEndpointKey(state, key)),
+   setSidebarProjectScopeKeys: (projectKeys) =>
+     set((state) => setSidebarProjectScopeKeys(state, projectKeys)),
++  setSidebarEnvironmentScopeIds: (environmentIds) =>
++    set((state) => setSidebarEnvironmentScopeIds(state, environmentIds)),
++  setSidebarEnvironmentOrder: (environmentIds) =>
++    set((state) => setSidebarEnvironmentOrder(state, environmentIds)),
+   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
+   setProjectExpanded: (projectIds, expanded) =>
+     set((state) => setProjectExpanded(state, projectIds, expanded)),
+-- 
+2.56.1
+
