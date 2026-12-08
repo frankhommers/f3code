@@ -70,7 +70,8 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     strategy:
-      fail-fast: true
+      # Every platform runs to the end, so one run shows all problems; publish still needs all.
+      fail-fast: false
       matrix:
         include:
           - { key: mac-arm64, runner: macos-latest, platform: mac, arch: arm64, target: dir, asset: F3-Code-mac-arm64.zip }
@@ -93,7 +94,7 @@ jobs:
 
       - name: Linux build packages
         if: matrix.platform == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 rpm || true
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config imagemagick libfuse2t64
 
       - name: Apply patches
         run: scripts/apply.sh "$TAG"
