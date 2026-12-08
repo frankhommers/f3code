@@ -1,0 +1,1481 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 12:49:01 +0100
+Subject: [PATCH 5/6] feat(desktop): F3 Code updates itself from its own
+ releases
+
+F3 Code has no update feed. Instead, 15 seconds after startup, every
+4 hours and on Check for Updates (menu or sidebar), it reads three things
+from GitHub and sends nothing else: the newest T3 Code release, the
+newest F3 Code release with its f3-release.json, and the recent runs of
+the F3 Code build workflow.
+
+The update pill and the menu then say one of:
+- "F3 Code 0.1.15 is ready" (or "F3 Code update ready" when only the
+  patches changed): a click downloads the build for this platform, checks
+  its sha256, and "Restart to update" installs it;
+- "T3 Code 0.1.15 is out, F3 Code follows": a click opens the release notes;
+- "T3 Code 0.1.15 is out, F3 Code build failed": a click opens the run.
+
+Installing hands the swap to a helper that outlives the app: a launchd
+job swaps the .app on macOS, the NSIS installer runs silently on Windows,
+and a shell starts the replaced AppImage on Linux. An install that cannot
+replace itself (a read-only or translocated Mac app, Linux without
+AppImage) opens the release page instead.
+
+The build records its T3 Code tag from F3_UPSTREAM_TAG in the packaged
+package.json.
+---
+ apps/desktop/src/updates/DesktopUpdates.ts    | 219 +++++++++++++++-
+ .../src/updates/F3ReleaseCheck.test.ts        | 174 +++++++++++++
+ apps/desktop/src/updates/F3ReleaseCheck.ts    | 234 ++++++++++++++++++
+ .../desktop/src/updates/F3SelfInstall.test.ts |  90 +++++++
+ apps/desktop/src/updates/F3SelfInstall.ts     | 199 +++++++++++++++
+ .../src/updates/UpstreamVersionCheck.test.ts  |  36 +++
+ .../src/updates/UpstreamVersionCheck.ts       |  49 ++++
+ .../src/window/DesktopApplicationMenu.ts      |  51 +++-
+ .../components/desktopUpdate.logic.test.ts    |  54 ++++
+ .../web/src/components/desktopUpdate.logic.ts |  33 +++
+ .../components/sidebar/SidebarUpdatePill.tsx  |  13 +-
+ packages/contracts/src/ipc.ts                 |  37 +++
+ scripts/build-desktop-artifact.ts             |   6 +
+ 13 files changed, 1187 insertions(+), 8 deletions(-)
+ create mode 100644 apps/desktop/src/updates/F3ReleaseCheck.test.ts
+ create mode 100644 apps/desktop/src/updates/F3ReleaseCheck.ts
+ create mode 100644 apps/desktop/src/updates/F3SelfInstall.test.ts
+ create mode 100644 apps/desktop/src/updates/F3SelfInstall.ts
+ create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.test.ts
+ create mode 100644 apps/desktop/src/updates/UpstreamVersionCheck.ts
+
+diff --git a/apps/desktop/src/updates/DesktopUpdates.ts b/apps/desktop/src/updates/DesktopUpdates.ts
+index 5482c2bba..99d6780ed 100644
+--- a/apps/desktop/src/updates/DesktopUpdates.ts
++++ b/apps/desktop/src/updates/DesktopUpdates.ts
+@@ -41,6 +41,12 @@ import * as IpcChannels from "../ipc/channels.ts";
+ import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+ import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
+ import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
++import * as UpstreamVersionCheck from "./UpstreamVersionCheck.ts";
++import * as F3ReleaseCheck from "./F3ReleaseCheck.ts";
++import * as F3SelfInstall from "./F3SelfInstall.ts";
++import * as ElectronApp from "../electron/ElectronApp.ts";
++import * as ElectronShell from "../electron/ElectronShell.ts";
++import { HttpClient } from "effect/http";
+ import {
+   normalizeDesktopUpdateReleaseNotes,
+   releaseNotesOfOfferedVersion,
+@@ -439,6 +445,111 @@ export const make = Effect.gen(function* () {
+   const stateChanges = yield* PubSub.sliding<DesktopUpdateState>(16);
+   // Serialize writes and publishes against subscription so snapshots cannot overlap the first change.
+   const stateMutex = yield* Semaphore.make(1);
++  // F3 Code: checks and downloads go to F3 Code's own GitHub releases instead of a feed.
++  const upstreamCheckRef = yield* Ref.make(
++    Option.none<(manual: boolean) => Effect.Effect<DesktopUpdateState>>(),
++  );
++  const f3HttpClientRef = yield* Ref.make(Option.none<HttpClient.HttpClient>());
++  const f3DownloadedRef = yield* Ref.make(Option.none<string>());
++
++  const openF3Page = Effect.fn("desktop.updates.openF3Page")(function* (url: string) {
++    const shell = yield* Effect.serviceOption(ElectronShell.ElectronShell);
++    if (Option.isSome(shell)) yield* shell.value.openExternal(url);
++  });
++
++  /** Downloads the ready F3 Code build, or opens its page when this install cannot swap itself. */
++  const downloadF3Update = Effect.gen(function* () {
++    const offered = yield* Ref.get(updateStateRef);
++    const update = offered.f3Update;
++    const httpClient = yield* Ref.get(f3HttpClientRef);
++    if (update === undefined || update.kind === "none") return Option.none();
++    if (
++      update.kind !== "ready" ||
++      Option.isNone(httpClient) ||
++      // @effect-diagnostics-next-line globalProcess:off
++      !F3SelfInstall.canSelfInstall(process.execPath, environment.platform, process.env)
++    ) {
++      yield* openF3Page(update.kind === "ready" ? update.releaseUrl : update.url);
++      return Option.some({ accepted: true, completed: false, state: offered });
++    }
++    yield* updateState((state) => ({
++      ...state,
++      status: "downloading",
++      downloadPercent: null,
++      message: null,
++      errorContext: null,
++    }));
++    const downloaded = yield* F3SelfInstall.download(update.asset).pipe(
++      Effect.provideService(HttpClient.HttpClient, httpClient.value),
++      Effect.exit,
++    );
++    if (Exit.isFailure(downloaded)) {
++      const reason = Cause.squash(downloaded.cause);
++      yield* updateState((state) => ({
++        ...state,
++        status: "error",
++        errorContext: "download",
++        canRetry: true,
++        downloadPercent: null,
++        message: reason instanceof Error ? reason.message : "The download failed.",
++      }));
++      return Option.some({
++        accepted: true,
++        completed: false,
++        state: yield* Ref.get(updateStateRef),
++      });
++    }
++    yield* Ref.set(f3DownloadedRef, Option.some(downloaded.value));
++    yield* updateState((state) => ({
++      ...state,
++      status: "downloaded",
++      downloadedVersion: update.version,
++      downloadPercent: 100,
++      message: null,
++      errorContext: null,
++    }));
++    return Option.some({ accepted: true, completed: true, state: yield* Ref.get(updateStateRef) });
++  });
++
++  /** Hands the downloaded F3 Code build to its installer and quits. */
++  const installF3Update = Effect.gen(function* () {
++    const downloaded = yield* Ref.get(f3DownloadedRef);
++    if (Option.isNone(downloaded)) return Option.none();
++    const installed = yield* F3SelfInstall.install({
++      downloaded: downloaded.value,
++      platform: environment.platform,
++      // @effect-diagnostics-next-line globalProcess:off
++      executablePath: process.execPath,
++      // @effect-diagnostics-next-line globalProcess:off
++      env: process.env,
++      // @effect-diagnostics-next-line globalProcess:off
++      pid: process.pid,
++    }).pipe(Effect.exit);
++    if (Exit.isFailure(installed)) {
++      const reason = Cause.squash(installed.cause);
++      yield* updateState((state) => ({
++        ...state,
++        status: "error",
++        errorContext: "install",
++        canRetry: true,
++        message: reason instanceof Error ? reason.message : "The update could not be installed.",
++      }));
++      return Option.some({
++        accepted: true,
++        completed: false,
++        failed: true,
++        state: yield* Ref.get(updateStateRef),
++      });
++    }
++    const app = yield* Effect.serviceOption(ElectronApp.ElectronApp);
++    if (Option.isSome(app)) yield* app.value.quit;
++    return Option.some({
++      accepted: true,
++      completed: false,
++      failed: false,
++      state: yield* Ref.get(updateStateRef),
++    });
++  });
+ 
+   const emitState = Ref.get(updateStateRef).pipe(
+     Effect.flatMap((state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state)),
+@@ -1415,6 +1526,91 @@ export const make = Effect.gen(function* () {
+         ),
+       );
+       if (Option.isSome(disabledReason)) {
++        // F3 Code has no feed of its own: report a newer T3 Code version to build from instead.
++        const upstreamHttpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
++        if (
++          environment.isPackaged &&
++          Option.isSome(upstreamHttpClient) &&
++          !(yield* hasUpdateFeedConfig)
++        ) {
++          const builtFrom = yield* fileSystem
++            .readFileString(environment.path.join(environment.appRoot, "package.json"))
++            .pipe(
++              Effect.map((raw) =>
++                Option.fromNullishOr(UpstreamVersionCheck.upstreamTagFromPackageJson(raw)),
++              ),
++              Effect.orElseSucceed(() => Option.none<string>()),
++            );
++          if (Option.isSome(builtFrom)) {
++            const httpClient = upstreamHttpClient.value;
++            const platformKey =
++              F3ReleaseCheck.platformKeyOf(environment.platform, environment.runtimeInfo.appArch) ??
++              "";
++            // A background check that fails leaves the pill as it was; a manual one reports it.
++            const runF3Check = Effect.fn("desktop.updates.runF3Check")(function* (manual: boolean) {
++              const before = yield* Ref.get(updateStateRef);
++              if (before.status === "downloading" || before.status === "downloaded") {
++                return before;
++              }
++              if (manual) {
++                yield* updateState((state) => ({ ...state, status: "checking", message: null }));
++              }
++              const result = yield* F3ReleaseCheck.checkF3Once({
++                currentVersion: environment.appVersion,
++                builtFrom: builtFrom.value,
++                platformKey,
++              }).pipe(
++                Effect.provideService(HttpClient.HttpClient, httpClient),
++                Effect.asSome,
++                Effect.catchCause((cause) =>
++                  Effect.logWarning("Could not check for a new F3 Code build", cause).pipe(
++                    Effect.as(Option.none()),
++                  ),
++                ),
++              );
++              const checkedAt = yield* currentIsoTimestamp;
++              return yield* updateState((state): DesktopUpdateState => {
++                if (Option.isNone(result)) {
++                  if (!manual) return state;
++                  return {
++                    ...state,
++                    status: "error",
++                    errorContext: "check",
++                    message: "Could not check for updates.",
++                    checkedAt,
++                  };
++                }
++                const update = result.value;
++                const next: DesktopUpdateState = {
++                  ...state,
++                  enabled: true,
++                  checkedAt,
++                  errorContext: null,
++                  message: null,
++                  f3Update: update,
++                };
++                if (update.kind === "none") {
++                  return { ...next, status: "up-to-date", availableVersion: null };
++                }
++                return {
++                  ...next,
++                  status: "available",
++                  availableVersion:
++                    update.kind === "ready" ? update.version : update.upstreamVersion,
++                };
++              });
++            });
++            yield* Ref.set(upstreamCheckRef, Option.some(runF3Check));
++            yield* Ref.set(f3HttpClientRef, Option.some(httpClient));
++            yield* updateState((state) => ({
++              ...state,
++              enabled: true,
++              status: "idle",
++              message: null,
++            }));
++            yield* UpstreamVersionCheck.pollUpstream(runF3Check(false)).pipe(Effect.forkScoped);
++          }
++        }
+         return;
+       }
+       yield* Ref.set(updaterConfiguredRef, true);
+@@ -1530,6 +1726,10 @@ export const make = Effect.gen(function* () {
+     ) {
+       yield* Effect.annotateCurrentSpan({ reason });
+       if (!(yield* Ref.get(updaterConfiguredRef))) {
++        const upstreamCheck = yield* Ref.get(upstreamCheckRef);
++        if (Option.isSome(upstreamCheck)) {
++          return { checked: true, state: yield* upstreamCheck.value(true) };
++        }
+         return {
+           checked: false,
+           state: yield* Ref.get(updateStateRef),
+@@ -1542,6 +1742,8 @@ export const make = Effect.gen(function* () {
+       };
+     }),
+     download: Effect.gen(function* () {
++      const f3 = yield* downloadF3Update;
++      if (Option.isSome(f3)) return f3.value;
+       const result = yield* downloadAvailableUpdate(true);
+       return {
+         accepted: result.accepted,
+@@ -1549,11 +1751,24 @@ export const make = Effect.gen(function* () {
+         state: yield* Ref.get(updateStateRef),
+       };
+     }).pipe(Effect.withSpan("desktop.updates.download")),
+-    install: installWithExpectedVersion().pipe(
++    install: installF3Update.pipe(
++      Effect.flatMap(
++        Option.match({
++          onSome: Effect.succeed,
++          onNone: () => installWithExpectedVersion(),
++        }),
++      ),
+       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
+     ),
+     installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
+-      return installWithExpectedVersion(expectedVersion);
++      return installF3Update.pipe(
++        Effect.flatMap(
++          Option.match({
++            onSome: Effect.succeed,
++            onNone: () => installWithExpectedVersion(expectedVersion),
++          }),
++        ),
++      );
+     }),
+   });
+ });
+diff --git a/apps/desktop/src/updates/F3ReleaseCheck.test.ts b/apps/desktop/src/updates/F3ReleaseCheck.test.ts
+new file mode 100644
+index 000000000..d99de627d
+--- /dev/null
++++ b/apps/desktop/src/updates/F3ReleaseCheck.test.ts
+@@ -0,0 +1,174 @@
++import { assert, describe, it } from "vite-plus/test";
++
++import {
++  decideF3Update,
++  pickRunForUpstream,
++  platformKeyOf,
++  type F3UpdateInput,
++} from "./F3ReleaseCheck.ts";
++
++const ZIP = "F3-Code-mac-arm64.zip";
++const ZIP_URL = `https://github.com/frankhommers/f3code/releases/download/f3-0.1.15-12/${ZIP}`;
++const RELEASE_URL = "https://github.com/frankhommers/f3code/releases/tag/f3-0.1.15-12";
++
++const manifest = (version: string, upstreamTag: string, assets = { "mac-arm64": ZIP }) => ({
++  version,
++  upstreamTag,
++  assets: Object.fromEntries(
++    Object.entries(assets).map(([key, name]) => [key, { name, sha256: "ab".repeat(32) }]),
++  ),
++});
++
++const input = (overrides: Partial<F3UpdateInput> = {}): F3UpdateInput => ({
++  currentVersion: "0.1.14-preview.20261206.0",
++  builtFrom: "v0.1.14",
++  platformKey: "mac-arm64",
++  upstreamTags: ["v0.1.15", "v0.1.16-nightly.20261208.5905", "v0.1.14"],
++  newestRelease: {
++    htmlUrl: RELEASE_URL,
++    manifest: manifest("0.1.15-preview.20261208.12", "v0.1.15"),
++    assetUrls: { [ZIP]: ZIP_URL },
++  },
++  newestRunForUpstream: undefined,
++  ...overrides,
++});
++
++describe("decideF3Update", () => {
++  it("offers a newer F3 Code build for this platform", () => {
++    assert.deepEqual(decideF3Update(input()), {
++      kind: "ready",
++      version: "0.1.15-preview.20261208.12",
++      upstreamVersion: "0.1.15",
++      patchesOnly: false,
++      asset: { url: ZIP_URL, name: ZIP, sha256: "ab".repeat(32) },
++      releaseUrl: RELEASE_URL,
++    });
++  });
++
++  it("marks a build on the same T3 Code version as patches only", () => {
++    const decision = decideF3Update(
++      input({ currentVersion: "0.1.15-preview.20261208.12", builtFrom: "v0.1.15" }),
++    );
++    assert.equal(decision.kind, "none");
++    const newer = decideF3Update(
++      input({
++        currentVersion: "0.1.15-preview.20261208.12",
++        builtFrom: "v0.1.15",
++        newestRelease: {
++          htmlUrl: RELEASE_URL,
++          manifest: manifest("0.1.15-preview.20261209.13", "v0.1.15"),
++          assetUrls: { [ZIP]: ZIP_URL },
++        },
++      }),
++    );
++    assert.equal(newer.kind, "ready");
++    assert.equal(newer.kind === "ready" && newer.patchesOnly, true);
++  });
++
++  it("does not offer a release without this platform", () => {
++    const decision = decideF3Update(input({ platformKey: "win-x64" }));
++    assert.notEqual(decision.kind, "ready");
++  });
++
++  it("ignores a malformed manifest", () => {
++    for (const bad of [undefined, null, "x", { version: 3 }, { version: "1.0.0", assets: [] }]) {
++      const decision = decideF3Update(
++        input({ newestRelease: { htmlUrl: RELEASE_URL, manifest: bad, assetUrls: {} } }),
++      );
++      assert.notEqual(decision.kind, "ready");
++    }
++  });
++
++  it("says F3 Code follows when T3 Code is newer and no build exists yet", () => {
++    const noRelease = input({ newestRelease: undefined });
++    assert.deepEqual(decideF3Update(noRelease), {
++      kind: "follows",
++      upstreamVersion: "0.1.15",
++      url: "https://github.com/pingdotgg/t3code/releases/tag/v0.1.15",
++    });
++    const running = input({
++      newestRelease: undefined,
++      newestRunForUpstream: { conclusion: null, htmlUrl: "https://run" },
++    });
++    assert.equal(decideF3Update(running).kind, "follows");
++  });
++
++  it("says the build failed when the run for the newer T3 Code failed", () => {
++    const failed = input({
++      newestRelease: undefined,
++      newestRunForUpstream: { conclusion: "failure", htmlUrl: "https://run" },
++    });
++    assert.deepEqual(decideF3Update(failed), {
++      kind: "failed",
++      upstreamVersion: "0.1.15",
++      url: "https://run",
++    });
++  });
++
++  it("reports nothing when everything is current", () => {
++    const current = input({
++      currentVersion: "0.1.15-preview.20261208.12",
++      builtFrom: "v0.1.15",
++    });
++    assert.deepEqual(decideF3Update(current), { kind: "none" });
++  });
++
++  it("orders builds of one T3 Code version by date and run number", () => {
++    const decision = decideF3Update(
++      input({
++        currentVersion: "0.1.15-preview.20261208.12",
++        builtFrom: "v0.1.15",
++        newestRelease: {
++          htmlUrl: RELEASE_URL,
++          manifest: manifest("0.1.15-preview.20261209.13", "v0.1.15"),
++          assetUrls: { [ZIP]: ZIP_URL },
++        },
++      }),
++    );
++    assert.equal(decision.kind, "ready");
++    const older = decideF3Update(
++      input({
++        currentVersion: "0.1.15-preview.20261209.13",
++        builtFrom: "v0.1.15",
++      }),
++    );
++    assert.equal(older.kind, "none");
++  });
++});
++
++describe("pickRunForUpstream", () => {
++  const run = (title: string, createdAt: string, conclusion: string | null) => ({
++    display_title: title,
++    created_at: createdAt,
++    conclusion,
++    html_url: `https://run/${createdAt}`,
++  });
++
++  it("takes the newest run after the T3 Code release, skipping runs for another tag", () => {
++    const runs = [
++      run("F3 Code for v0.1.14", "2026-12-08T12:00:00Z", "success"),
++      run("F3 Code for the newest T3 Code release", "2026-12-08T11:17:00Z", "failure"),
++      run("F3 Code for the newest T3 Code release", "2026-12-08T02:17:00Z", "success"),
++    ];
++    assert.deepEqual(pickRunForUpstream(runs, "v0.1.15", "2026-12-08T03:12:50Z"), {
++      conclusion: "failure",
++      htmlUrl: "https://run/2026-12-08T11:17:00Z",
++    });
++  });
++
++  it("finds nothing when no run started after the release", () => {
++    const runs = [run("F3 Code for v0.1.15", "2026-12-08T02:00:00Z", "failure")];
++    assert.equal(pickRunForUpstream(runs, "v0.1.15", "2026-12-08T03:12:50Z"), undefined);
++  });
++});
++
++describe("platformKeyOf", () => {
++  it("names the release asset key for each supported platform", () => {
++    assert.equal(platformKeyOf("darwin", "arm64"), "mac-arm64");
++    assert.equal(platformKeyOf("darwin", "x64"), "mac-x64");
++    assert.equal(platformKeyOf("win32", "x64"), "win-x64");
++    assert.equal(platformKeyOf("linux", "x64"), "linux-x64");
++    assert.equal(platformKeyOf("linux", "arm64"), undefined);
++    assert.equal(platformKeyOf("freebsd", "x64"), undefined);
++  });
++});
+diff --git a/apps/desktop/src/updates/F3ReleaseCheck.ts b/apps/desktop/src/updates/F3ReleaseCheck.ts
+new file mode 100644
+index 000000000..c25aea459
+--- /dev/null
++++ b/apps/desktop/src/updates/F3ReleaseCheck.ts
+@@ -0,0 +1,234 @@
++/**
++ * F3 Code updates itself from the releases of its own repository. One check reads three things
++ * from GitHub, without sending anything else: the newest T3 Code release, the newest F3 Code
++ * release with its f3-release.json, and the recent runs of the F3 Code build workflow. From
++ * those it decides what the update pill says.
++ */
++import type { DesktopF3Update } from "@t3tools/contracts";
++import { compareSemverVersions } from "@t3tools/shared/semver";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
++
++import { newestUpstreamTag } from "./UpstreamVersionCheck.ts";
++
++export const F3_REPOSITORY = "frankhommers/f3code";
++const UPSTREAM_REPOSITORY = "pingdotgg/t3code";
++const MANIFEST_NAME = "f3-release.json";
++// GitHub answers 403 to requests without a User-Agent, and Electron sends none.
++const HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "F3-Code" };
++
++export interface F3Asset {
++  readonly url: string;
++  readonly name: string;
++  readonly sha256: string;
++}
++
++/** Same shape as the update state carries to the web app. */
++export type F3UpdateStatus = DesktopF3Update;
++
++export interface F3RunSummary {
++  readonly conclusion: string | null;
++  readonly htmlUrl: string;
++}
++
++export interface F3UpdateInput {
++  readonly currentVersion: string;
++  readonly builtFrom: string;
++  readonly platformKey: string;
++  readonly upstreamTags: ReadonlyArray<string>;
++  readonly newestRelease:
++    | {
++        readonly htmlUrl: string;
++        readonly manifest: unknown;
++        readonly assetUrls: Readonly<Record<string, string>>;
++      }
++    | undefined;
++  readonly newestRunForUpstream: F3RunSummary | undefined;
++}
++
++const Manifest = Schema.Struct({
++  version: Schema.String,
++  upstreamTag: Schema.String,
++  assets: Schema.Record(
++    Schema.String,
++    Schema.Struct({ name: Schema.String, sha256: Schema.String }),
++  ),
++});
++const decodeManifest = Schema.decodeUnknownOption(Manifest);
++
++/** The release asset key for this platform, or undefined where F3 Code has no build. */
++export function platformKeyOf(platform: NodeJS.Platform, arch: string): string | undefined {
++  if (platform === "darwin" && (arch === "arm64" || arch === "x64")) return `mac-${arch}`;
++  if (platform === "win32" && arch === "x64") return "win-x64";
++  if (platform === "linux" && arch === "x64") return "linux-x64";
++  return undefined;
++}
++
++export function decideF3Update(input: F3UpdateInput): F3UpdateStatus {
++  const release = input.newestRelease;
++  const manifest = release ? decodeManifest(release.manifest) : Option.none();
++  if (release && Option.isSome(manifest)) {
++    const { version, upstreamTag, assets } = manifest.value;
++    const asset = assets[input.platformKey];
++    const url = asset ? release.assetUrls[asset.name] : undefined;
++    if (
++      asset &&
++      url &&
++      compareSemverVersions(version, input.currentVersion) > 0 &&
++      compareSemverVersions(upstreamTag, input.builtFrom) >= 0
++    ) {
++      return {
++        kind: "ready",
++        version,
++        upstreamVersion: upstreamTag.replace(/^v/, ""),
++        patchesOnly: upstreamTag === input.builtFrom,
++        asset: { url, name: asset.name, sha256: asset.sha256 },
++        releaseUrl: release.htmlUrl,
++      };
++    }
++  }
++
++  const newest = newestUpstreamTag(input.builtFrom, input.upstreamTags);
++  if (newest === undefined || compareSemverVersions(newest, input.builtFrom) <= 0) {
++    return { kind: "none" };
++  }
++  const upstreamVersion = newest.replace(/^v/, "");
++  if (input.newestRunForUpstream?.conclusion === "failure") {
++    return { kind: "failed", upstreamVersion, url: input.newestRunForUpstream.htmlUrl };
++  }
++  return {
++    kind: "follows",
++    upstreamVersion,
++    url: `https://github.com/${UPSTREAM_REPOSITORY}/releases/tag/${newest}`,
++  };
++}
++
++export interface WorkflowRun {
++  readonly display_title: string;
++  readonly created_at: string;
++  readonly conclusion: string | null;
++  readonly html_url: string;
++}
++
++/**
++ * The newest build run that started after the T3 Code release went out. Runs started by hand
++ * for another tag are named after that tag and skipped.
++ */
++export function pickRunForUpstream(
++  runs: ReadonlyArray<WorkflowRun>,
++  upstreamTag: string,
++  publishedAt: string,
++): F3RunSummary | undefined {
++  const since = Date.parse(publishedAt);
++  const forOtherTag = /^F3 Code for (v\d\S*)$/;
++  const run = runs
++    .filter((candidate) => Date.parse(candidate.created_at) > since)
++    .filter((candidate) => {
++      const match = forOtherTag.exec(candidate.display_title);
++      return match === null || match[1] === upstreamTag;
++    })
++    .toSorted((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
++  return run ? { conclusion: run.conclusion, htmlUrl: run.html_url } : undefined;
++}
++
++const UpstreamReleases = Schema.Array(
++  Schema.Struct({
++    tag_name: Schema.String,
++    draft: Schema.optional(Schema.Boolean),
++    published_at: Schema.optional(Schema.NullOr(Schema.String)),
++  }),
++);
++const LatestRelease = Schema.Struct({
++  html_url: Schema.String,
++  assets: Schema.Array(Schema.Struct({ name: Schema.String, browser_download_url: Schema.String })),
++});
++const WorkflowRuns = Schema.Struct({
++  workflow_runs: Schema.Array(
++    Schema.Struct({
++      display_title: Schema.String,
++      created_at: Schema.String,
++      conclusion: Schema.NullOr(Schema.String),
++      html_url: Schema.String,
++    }),
++  ),
++});
++
++const getJson = Effect.fn("F3ReleaseCheck.getJson")(function* <S extends Schema.Top>(
++  url: string,
++  schema: S,
++  urlParams: Record<string, string> = {},
++) {
++  const client = yield* HttpClient.HttpClient;
++  const response = yield* client.execute(
++    HttpClientRequest.get(url, { urlParams, headers: HEADERS }),
++  );
++  return yield* HttpClientResponse.schemaBodyJson(schema)(
++    yield* HttpClientResponse.filterStatusOk(response),
++  );
++});
++
++const getUnknownJson = Effect.fn("F3ReleaseCheck.getUnknownJson")(function* (url: string) {
++  const client = yield* HttpClient.HttpClient;
++  const response = yield* client.execute(
++    HttpClientRequest.get(url, { headers: { "User-Agent": "F3-Code" } }),
++  );
++  return yield* (yield* HttpClientResponse.filterStatusOk(response)).json;
++});
++
++const readRelease = Effect.fn("F3ReleaseCheck.readRelease")(function* (
++  release: typeof LatestRelease.Type,
++) {
++  const assetUrls: Record<string, string> = Object.fromEntries(
++    release.assets.map((asset) => [asset.name, asset.browser_download_url]),
++  );
++  const manifestUrl = assetUrls[MANIFEST_NAME];
++  const manifest: unknown = manifestUrl
++    ? yield* getUnknownJson(manifestUrl).pipe(Effect.orElseSucceed(() => undefined))
++    : undefined;
++  return { htmlUrl: release.html_url, manifest, assetUrls };
++});
++
++/** One check against GitHub. Fails when GitHub cannot be reached or answers with an error. */
++export const checkF3Once = Effect.fn("F3ReleaseCheck.checkF3Once")(
++  function* (input: {
++    readonly currentVersion: string;
++    readonly builtFrom: string;
++    readonly platformKey: string;
++  }) {
++    const upstream = yield* getJson(
++      `https://api.github.com/repos/${UPSTREAM_REPOSITORY}/releases`,
++      UpstreamReleases,
++      { per_page: "50" },
++    );
++    const upstreamReleases = upstream.filter((release) => release.draft !== true);
++    const upstreamTags = upstreamReleases.map((release) => release.tag_name);
++
++    // No release yet answers 404; that is not an error.
++    const latest = yield* getJson(
++      `https://api.github.com/repos/${F3_REPOSITORY}/releases/latest`,
++      LatestRelease,
++    ).pipe(Effect.option);
++    const newestRelease = Option.isSome(latest) ? yield* readRelease(latest.value) : undefined;
++
++    const newest = newestUpstreamTag(input.builtFrom, upstreamTags);
++    const publishedAt = upstreamReleases.find(
++      (release) => release.tag_name === newest,
++    )?.published_at;
++    const newestRunForUpstream =
++      newest !== undefined && compareSemverVersions(newest, input.builtFrom) > 0 && publishedAt
++        ? yield* getJson(
++            `https://api.github.com/repos/${F3_REPOSITORY}/actions/workflows/build.yml/runs`,
++            WorkflowRuns,
++            { per_page: "10" },
++          ).pipe(
++            Effect.map((runs) => pickRunForUpstream(runs.workflow_runs, newest, publishedAt)),
++            Effect.orElseSucceed(() => undefined),
++          )
++        : undefined;
++
++    return decideF3Update({ ...input, upstreamTags, newestRelease, newestRunForUpstream });
++  },
++  (effect) => effect.pipe(Effect.timeout("30 seconds")),
++);
+diff --git a/apps/desktop/src/updates/F3SelfInstall.test.ts b/apps/desktop/src/updates/F3SelfInstall.test.ts
+new file mode 100644
+index 000000000..9671d5b00
+--- /dev/null
++++ b/apps/desktop/src/updates/F3SelfInstall.test.ts
+@@ -0,0 +1,90 @@
++// @effect-diagnostics nodeBuiltinImport:off -- The test checks real files in the temp folder.
++import * as NodeCrypto from "node:crypto";
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++
++import { assert, describe, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import { HttpClient, HttpClientResponse } from "effect/http";
++
++import { canSelfInstall, download } from "./F3SelfInstall.ts";
++
++const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
++
++const serving = (body: string) =>
++  HttpClient.make((request) =>
++    Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body, { status: 200 }))),
++  );
++
++describe("canSelfInstall", () => {
++  const writable = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "f3-apps-"));
++  const app = NodePath.join(writable, "F3 Code.app");
++  const executable = NodePath.join(app, "Contents/MacOS/F3 Code");
++
++  it("swaps a Mac app in a writable folder", () => {
++    assert.isTrue(canSelfInstall(executable, "darwin", {}));
++  });
++
++  it("does not swap a translocated or read-only Mac app", () => {
++    assert.isFalse(
++      canSelfInstall(
++        "/private/var/folders/x/AppTranslocation/ABC/d/F3 Code.app/Contents/MacOS/F3 Code",
++        "darwin",
++        {},
++      ),
++    );
++    assert.isFalse(
++      canSelfInstall("/Volumes/F3 Code/F3 Code.app/Contents/MacOS/F3 Code", "darwin", {}),
++    );
++  });
++
++  it("replaces a Linux AppImage only", () => {
++    assert.isTrue(
++      canSelfInstall("/tmp/.mount_x/f3code", "linux", { APPIMAGE: "/home/a/F3.AppImage" }),
++    );
++    assert.isFalse(canSelfInstall("/usr/lib/f3code/f3code", "linux", {}));
++  });
++
++  it("runs the Windows installer", () => {
++    assert.isTrue(
++      canSelfInstall("C:\\Users\\a\\AppData\\Local\\Programs\\f3code\\F3 Code.exe", "win32", {}),
++    );
++  });
++});
++
++describe("download", () => {
++  const asset = (body: string, name = "F3-Code-mac-arm64.zip") => ({
++    url: `https://github.com/frankhommers/f3code/releases/download/f3-0.1.15-12/${name}`,
++    name,
++    sha256: sha256(body),
++  });
++
++  it.effect("saves the asset when its sha256 matches", () =>
++    Effect.gen(function* () {
++      const path = yield* download(asset("zip bytes")).pipe(
++        Effect.provideService(HttpClient.HttpClient, serving("zip bytes")),
++      );
++      assert.equal(NodePath.basename(path), "F3-Code-mac-arm64.zip");
++      assert.equal(NodeFS.readFileSync(path, "utf8"), "zip bytes");
++    }),
++  );
++
++  it.effect("fails on a sha256 mismatch and leaves no file behind", () =>
++    Effect.gen(function* () {
++      const expected = asset("zip bytes");
++      const updateDirs = () =>
++        new Set(
++          NodeFS.readdirSync(NodeOS.tmpdir()).filter((entry) => entry.startsWith("f3-update-")),
++        );
++      const before = updateDirs();
++      const error = yield* download(expected).pipe(
++        Effect.provideService(HttpClient.HttpClient, serving("cut off")),
++        Effect.flip,
++      );
++      assert.equal(error._tag, "ChecksumMismatch");
++      const added = [...updateDirs()].filter((entry) => !before.has(entry));
++      assert.deepEqual(added, []);
++    }),
++  );
++});
+diff --git a/apps/desktop/src/updates/F3SelfInstall.ts b/apps/desktop/src/updates/F3SelfInstall.ts
+new file mode 100644
+index 000000000..81cea8eb1
+--- /dev/null
++++ b/apps/desktop/src/updates/F3SelfInstall.ts
+@@ -0,0 +1,199 @@
++// @effect-diagnostics nodeBuiltinImport:off -- Swaps the app on disk and hands the swap to a process that outlives this one.
++/**
++ * Downloads an F3 Code release asset, checks its sha256, and hands the swap to a helper that
++ * outlives this process (macOS launchd job, Windows NSIS installer, Linux shell). The caller
++ * quits the app right after `install`.
++ */
++import * as NodeChildProcess from "node:child_process";
++import * as NodeCrypto from "node:crypto";
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++import * as Stream from "effect/Stream";
++import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
++
++import { appBundleOf } from "../app/DesktopSharedDataSwitch.ts";
++import type { F3Asset } from "./F3ReleaseCheck.ts";
++
++const MAC_UPDATE_JOB = "tools.franks.f3code.update";
++
++export class ChecksumMismatch extends Schema.TaggedError<ChecksumMismatch>()("ChecksumMismatch", {
++  assetName: Schema.String,
++  expected: Schema.String,
++  actual: Schema.String,
++}) {
++  override get message(): string {
++    return `${this.assetName} did not download completely (checksum mismatch).`;
++  }
++}
++
++export class F3InstallError extends Schema.TaggedError<F3InstallError>()("F3InstallError", {
++  reason: Schema.String,
++}) {
++  override get message(): string {
++    return this.reason;
++  }
++}
++
++function isWritableDirectory(path: string): boolean {
++  try {
++    NodeFS.accessSync(path, NodeFS.constants.W_OK);
++    return NodeFS.statSync(path).isDirectory();
++  } catch {
++    return false;
++  }
++}
++
++/**
++ * Whether this install can replace itself. A Mac app must sit in a writable folder and not be
++ * translocated or on a disk image; Linux needs an AppImage. Otherwise the pill offers the
++ * download page instead.
++ */
++export function canSelfInstall(
++  executablePath: string,
++  platform: NodeJS.Platform,
++  env: Readonly<Record<string, string | undefined>>,
++): boolean {
++  if (platform === "darwin") {
++    const bundle = appBundleOf(executablePath);
++    if (bundle === undefined) return false;
++    if (bundle.includes("/AppTranslocation/") || bundle.startsWith("/Volumes/")) return false;
++    return isWritableDirectory(NodePath.dirname(bundle));
++  }
++  if (platform === "linux") return Boolean(env.APPIMAGE);
++  return platform === "win32";
++}
++
++/** Streams the asset to a new temp folder and returns its path once the sha256 matches. */
++export const download = Effect.fn("F3SelfInstall.download")(function* (asset: F3Asset) {
++  const client = yield* HttpClient.HttpClient;
++  const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "f3-update-"));
++  const path = NodePath.join(directory, asset.name);
++  const hash = NodeCrypto.createHash("sha256");
++  const removeDirectory = Effect.sync(() =>
++    NodeFS.rmSync(directory, { recursive: true, force: true }),
++  );
++
++  return yield* Effect.gen(function* () {
++    const response = yield* HttpClientResponse.filterStatusOk(
++      yield* client.execute(
++        HttpClientRequest.get(asset.url, { headers: { "User-Agent": "F3-Code" } }),
++      ),
++    );
++    const file = NodeFS.openSync(path, "w");
++    yield* response.stream.pipe(
++      Stream.runForEach((chunk) =>
++        Effect.sync(() => {
++          hash.update(chunk);
++          NodeFS.writeSync(file, chunk);
++        }),
++      ),
++      Effect.ensuring(Effect.sync(() => NodeFS.closeSync(file))),
++    );
++    const actual = hash.digest("hex");
++    if (actual !== asset.sha256.toLowerCase()) {
++      return yield* new ChecksumMismatch({ assetName: asset.name, expected: asset.sha256, actual });
++    }
++    return path;
++  }).pipe(Effect.tapError(() => removeDirectory));
++});
++
++const run = (command: string, args: ReadonlyArray<string>) =>
++  NodeChildProcess.execFileSync(command, [...args], { encoding: "utf8", timeout: 120_000 });
++
++// Waits for F3 Code to exit, swaps the bundle (restoring the old one when the swap fails) and
++// opens the app again. Arguments: pid, app bundle, new app bundle, staging folder.
++const MAC_SWAP_SCRIPT = `#!/bin/bash
++PID="$1"; APP="$2"; NEW="$3"; STAGE="$4"
++for _ in $(seq 1 240); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
++if kill -0 "$PID" 2>/dev/null; then rm -rf "$STAGE"; launchctl remove ${MAC_UPDATE_JOB}; exit 1; fi
++if mv "$APP" "$STAGE/previous.app"; then
++  mv "$NEW" "$APP" || mv "$STAGE/previous.app" "$APP"
++fi
++rm -rf "$STAGE"
++open "$APP"
++launchctl remove ${MAC_UPDATE_JOB}
++`;
++
++function installMac(downloaded: string, executablePath: string, pid: number): void {
++  const app = appBundleOf(executablePath);
++  if (app === undefined) throw new Error("F3 Code does not run from an app bundle.");
++  const stage = NodePath.join(NodePath.dirname(app), ".F3 Code update");
++  NodeFS.rmSync(stage, { recursive: true, force: true });
++  NodeFS.mkdirSync(stage);
++  run("/usr/bin/ditto", ["-x", "-k", downloaded, stage]);
++  const next = NodePath.join(stage, NodePath.basename(app));
++  if (!NodeFS.existsSync(next)) throw new Error(`The download has no ${NodePath.basename(app)}.`);
++  run("/usr/bin/codesign", ["--verify", "--deep", "--strict", next]);
++  try {
++    run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", next]);
++  } catch {
++    // Not quarantined.
++  }
++  const script = NodePath.join(stage, "swap.sh");
++  NodeFS.writeFileSync(script, MAC_SWAP_SCRIPT, { mode: 0o755 });
++  try {
++    run("/bin/launchctl", ["remove", MAC_UPDATE_JOB]);
++  } catch {
++    // No earlier job.
++  }
++  run("/bin/launchctl", [
++    "submit",
++    "-l",
++    MAC_UPDATE_JOB,
++    "--",
++    "/bin/bash",
++    script,
++    String(pid),
++    app,
++    next,
++    stage,
++  ]);
++}
++
++function installLinux(downloaded: string, appImage: string, pid: number): void {
++  const next = `${appImage}.new`;
++  NodeFS.copyFileSync(downloaded, next);
++  NodeFS.chmodSync(next, 0o755);
++  NodeFS.renameSync(next, appImage);
++  NodeChildProcess.spawn(
++    "/bin/sh",
++    ["-c", 'while kill -0 "$0" 2>/dev/null; do sleep 0.25; done; exec "$1"', String(pid), appImage],
++    { detached: true, stdio: "ignore" },
++  ).unref();
++}
++
++function installWindows(downloaded: string): void {
++  NodeChildProcess.spawn(downloaded, ["/S", "--force-run"], {
++    detached: true,
++    stdio: "ignore",
++  }).unref();
++}
++
++/** Prepares the swap of the downloaded asset; F3 Code must quit right after. */
++export const install = Effect.fn("F3SelfInstall.install")(function* (input: {
++  readonly downloaded: string;
++  readonly platform: NodeJS.Platform;
++  readonly executablePath: string;
++  readonly env: Readonly<Record<string, string | undefined>>;
++  readonly pid: number;
++}) {
++  yield* Effect.try({
++    try: () => {
++      if (input.platform === "darwin") {
++        installMac(input.downloaded, input.executablePath, input.pid);
++      } else if (input.platform === "linux" && input.env.APPIMAGE) {
++        installLinux(input.downloaded, input.env.APPIMAGE, input.pid);
++      } else if (input.platform === "win32") {
++        installWindows(input.downloaded);
++      } else {
++        throw new Error("F3 Code cannot update itself here.");
++      }
++    },
++    catch: (cause) =>
++      new F3InstallError({ reason: cause instanceof Error ? cause.message : String(cause) }),
++  });
++});
+diff --git a/apps/desktop/src/updates/UpstreamVersionCheck.test.ts b/apps/desktop/src/updates/UpstreamVersionCheck.test.ts
+new file mode 100644
+index 000000000..840784282
+--- /dev/null
++++ b/apps/desktop/src/updates/UpstreamVersionCheck.test.ts
+@@ -0,0 +1,36 @@
++import { assert, describe, it } from "vite-plus/test";
++
++import { newestUpstreamTag, upstreamTagFromPackageJson } from "./UpstreamVersionCheck.ts";
++
++const TAGS = [
++  "v0.1.14-nightly.20261205.5748",
++  "android-beta-846",
++  "v0.1.14-nightly.20261204.5734",
++  "v0.1.13",
++  "v0.1.12",
++];
++
++describe("UpstreamVersionCheck", () => {
++  it("reads the tag F3 Code was built from", () => {
++    assert.equal(upstreamTagFromPackageJson('{"f3UpstreamTag":"v0.1.13"}'), "v0.1.13");
++    assert.equal(
++      upstreamTagFromPackageJson('{"f3UpstreamTag":"v0.1.14-nightly.20261205.5748"}'),
++      "v0.1.14-nightly.20261205.5748",
++    );
++    assert.equal(upstreamTagFromPackageJson('{"f3UpstreamTag":"main"}'), undefined);
++    assert.equal(upstreamTagFromPackageJson("{}"), undefined);
++    assert.equal(upstreamTagFromPackageJson("not json"), undefined);
++  });
++
++  it("compares a release build only with releases", () => {
++    assert.equal(newestUpstreamTag("v0.1.12", TAGS), "v0.1.13");
++    assert.equal(newestUpstreamTag("v0.1.13", TAGS), "v0.1.13");
++  });
++
++  it("compares a nightly build only with nightlies", () => {
++    assert.equal(
++      newestUpstreamTag("v0.1.14-nightly.20261204.5734", TAGS),
++      "v0.1.14-nightly.20261205.5748",
++    );
++  });
++});
+diff --git a/apps/desktop/src/updates/UpstreamVersionCheck.ts b/apps/desktop/src/updates/UpstreamVersionCheck.ts
+new file mode 100644
+index 000000000..785e58175
+--- /dev/null
++++ b/apps/desktop/src/updates/UpstreamVersionCheck.ts
+@@ -0,0 +1,49 @@
++/**
++ * F3 Code: the T3 Code tag a build was made from, the newest T3 Code tag on the same channel,
++ * and the poll schedule of the update check (see F3ReleaseCheck).
++ */
++import { compareSemverVersions } from "@t3tools/shared/semver";
++import * as Duration from "effect/Duration";
++import * as Effect from "effect/Effect";
++
++const STARTUP_DELAY = Duration.seconds(15);
++const POLL_INTERVAL = Duration.hours(4);
++const NIGHTLY_TAG = /^v?\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/;
++const RELEASE_TAG = /^v?\d+\.\d+\.\d+$/;
++
++/** The T3 Code tag F3 Code was built from, written to the packaged package.json at build time. */
++export function upstreamTagFromPackageJson(raw: string): string | undefined {
++  try {
++    const parsed: unknown = JSON.parse(raw);
++    if (typeof parsed !== "object" || parsed === null) return undefined;
++    const tag = (parsed as { readonly f3UpstreamTag?: unknown }).f3UpstreamTag;
++    return typeof tag === "string" && (NIGHTLY_TAG.test(tag) || RELEASE_TAG.test(tag))
++      ? tag
++      : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++/** Picks the newest tag on the channel of the build's own tag: releases, or nightlies. */
++export function newestUpstreamTag(
++  builtFrom: string,
++  tags: ReadonlyArray<string>,
++): string | undefined {
++  const pattern = NIGHTLY_TAG.test(builtFrom) ? NIGHTLY_TAG : RELEASE_TAG;
++  let newest: string | undefined;
++  for (const tag of tags) {
++    if (!pattern.test(tag)) continue;
++    if (newest === undefined || compareSemverVersions(tag, newest) > 0) newest = tag;
++  }
++  return newest;
++}
++
++/** Runs `check` 15 seconds after startup and then every 4 hours. */
++export const pollUpstream = Effect.fn("desktop.updates.pollUpstream")(function* (
++  check: Effect.Effect<unknown>,
++) {
++  yield* Effect.sleep(STARTUP_DELAY);
++  yield* check;
++  return yield* Effect.sleep(POLL_INTERVAL).pipe(Effect.andThen(check), Effect.forever);
++});
+diff --git a/apps/desktop/src/window/DesktopApplicationMenu.ts b/apps/desktop/src/window/DesktopApplicationMenu.ts
+index 79d7367bb..546253369 100644
+--- a/apps/desktop/src/window/DesktopApplicationMenu.ts
++++ b/apps/desktop/src/window/DesktopApplicationMenu.ts
+@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
+ import * as Option from "effect/Option";
+ import * as Schema from "effect/Schema";
+ 
+-import type { DesktopUpdateChannel } from "@t3tools/contracts";
++import type { DesktopUpdateChannel, DesktopUpdateCheckResult } from "@t3tools/contracts";
+ import * as Electron from "electron";
+ import { msg } from "gt-i18n";
+ 
+@@ -74,10 +74,12 @@ const trackLabel = (channel: DesktopUpdateChannel) =>
+     ? m(msg({ context: "release track" })`Nightly`)
+     : m(msg({ context: "release track" })`Stable`);
+ 
+-const checkForUpdatesFromMenu = Effect.gen(function* () {
++const checkForUpdatesFromMenu = Effect.fn("desktop.menu.checkForUpdates")(function* (
++  checked?: DesktopUpdateCheckResult,
++) {
+   const updates = yield* DesktopUpdates.DesktopUpdates;
+   const electronDialog = yield* ElectronDialog.ElectronDialog;
+-  const result = yield* updates.check("menu");
++  const result = checked ?? (yield* updates.check("menu"));
+   const updateState = result.state;
+ 
+   if (updateState.status === "up-to-date") {
+@@ -89,6 +91,42 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
+       ),
+       buttons: [m(msg("OK"))],
+     });
++  } else if (
++    updateState.status === "available" &&
++    (updateState.f3Update?.kind === "follows" || updateState.f3Update?.kind === "failed")
++  ) {
++    // F3 Code: T3 Code has a newer version, and its F3 Code build is not there yet or failed.
++    const failed = updateState.f3Update.kind === "failed";
++    const { response } = yield* electronDialog.showMessageBox({
++      type: failed ? "warning" : "info",
++      title: "T3 Code update",
++      message: failed
++        ? `T3 Code ${updateState.f3Update.upstreamVersion} is out, F3 Code build failed.`
++        : `T3 Code ${updateState.f3Update.upstreamVersion} is out, F3 Code follows.`,
++      detail: `You're running F3 Code ${updateState.currentVersion}.`,
++      buttons: [failed ? "Show the build" : "Release notes", "Later"],
++      defaultId: 0,
++      cancelId: 1,
++    });
++    if (response === 0) yield* updates.download;
++  } else if (updateState.status === "available" && updateState.f3Update?.kind === "ready") {
++    // F3 Code: a new F3 Code build is ready to download and install.
++    const update = updateState.f3Update;
++    const { response } = yield* electronDialog.showMessageBox({
++      type: "info",
++      title: "F3 Code update",
++      message: update.patchesOnly
++        ? "F3 Code update ready"
++        : `F3 Code ${update.upstreamVersion} is ready`,
++      detail: `You're running F3 Code ${updateState.currentVersion}. F3 Code restarts to update.`,
++      buttons: ["Update and restart", "Later"],
++      defaultId: 0,
++      cancelId: 1,
++    });
++    if (response === 0) {
++      const downloaded = yield* updates.download;
++      if (downloaded.completed) yield* updates.install;
++    }
+   } else if (updateState.status === "available") {
+     const { response } = yield* electronDialog.showMessageBox({
+       type: "info",
+@@ -142,13 +180,16 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
+       buttons: [m(msg("OK"))],
+     });
+   }
+-}).pipe(Effect.withSpan("desktop.menu.checkForUpdates"));
++});
+ 
+ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
+   const updates = yield* DesktopUpdates.DesktopUpdates;
+   const electronDialog = yield* ElectronDialog.ElectronDialog;
+   const disabledReason = yield* updates.disabledReason;
+   if (Option.isSome(disabledReason)) {
++    // F3 Code: without a feed, the check compares with T3 Code's newest version.
++    const upstream = yield* updates.check("menu");
++    if (upstream.checked) return yield* checkForUpdatesFromMenu(upstream);
+     yield* logUpdaterInfo("manual update check requested, but updates are disabled", {
+       disabledReason: disabledReason.value,
+     });
+@@ -165,7 +206,7 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
+   // Opening a window before backend confirmation can strand it on failed auth bootstrap.
+   const desktopWindow = yield* DesktopWindow.DesktopWindow;
+   yield* desktopWindow.activate;
+-  yield* checkForUpdatesFromMenu;
++  yield* checkForUpdatesFromMenu();
+ }).pipe(Effect.withSpan("desktop.menu.handleCheckForUpdatesClick"));
+ 
+ /** @public */
+diff --git a/apps/web/src/components/desktopUpdate.logic.test.ts b/apps/web/src/components/desktopUpdate.logic.test.ts
+index d30378a60..cdf9ea409 100644
+--- a/apps/web/src/components/desktopUpdate.logic.test.ts
++++ b/apps/web/src/components/desktopUpdate.logic.test.ts
+@@ -4,6 +4,8 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
+ import {
+   getDesktopUpdateButtonTooltip,
+   getDesktopUpdateActionError,
++  getDesktopUpdateDownloadedVersion,
++  getF3UpdateLink,
+   installDesktopUpdate,
+   resolveDesktopUpdateButtonAction,
+ } from "./desktopUpdate.logic";
+@@ -90,3 +92,55 @@ describe("desktop update button state", () => {
+     expect(resolveDesktopUpdateButtonAction(state)).toBe("download");
+   });
+ });
++
++// F3 Code: the pill tells the state of F3 Code's own builds.
++describe("F3 Code update pill", () => {
++  const ready = {
++    kind: "ready" as const,
++    version: "0.1.15-preview.20261208.12",
++    upstreamVersion: "0.1.15",
++    patchesOnly: false,
++    asset: { url: "https://x/F3.zip", name: "F3.zip", sha256: "ab" },
++    releaseUrl: "https://github.com/frankhommers/f3code/releases/tag/f3-0.1.15-12",
++  };
++
++  it("says a new F3 Code build is ready, or only an update when only the patches changed", () => {
++    const state = { ...baseState, status: "available" as const, f3Update: ready };
++    expect(getDesktopUpdateButtonTooltip(state)).toBe("F3 Code 0.1.15 is ready");
++    expect(
++      getDesktopUpdateButtonTooltip({ ...state, f3Update: { ...ready, patchesOnly: true } }),
++    ).toBe("F3 Code update ready");
++    expect(resolveDesktopUpdateButtonAction(state)).toBe("download");
++  });
++
++  it("asks for a restart once the build is downloaded", () => {
++    const state = {
++      ...baseState,
++      status: "downloaded" as const,
++      downloadedVersion: ready.version,
++      f3Update: ready,
++    };
++    expect(getDesktopUpdateButtonTooltip(state)).toBe("Restart to update");
++    expect(resolveDesktopUpdateButtonAction(state)).toBe("install");
++  });
++
++  it("says F3 Code follows or failed when T3 Code is newer", () => {
++    const follows = {
++      ...baseState,
++      status: "available" as const,
++      availableVersion: "0.1.15",
++      f3Update: { kind: "follows" as const, upstreamVersion: "0.1.15", url: "https://t3" },
++    };
++    expect(getDesktopUpdateButtonTooltip(follows)).toBe("T3 Code 0.1.15 is out, F3 Code follows");
++    expect(getDesktopUpdateDownloadedVersion(follows)).toBeNull();
++    const failed = {
++      ...follows,
++      f3Update: { kind: "failed" as const, upstreamVersion: "0.1.15", url: "https://run" },
++    };
++    expect(getDesktopUpdateButtonTooltip(failed)).toBe(
++      "T3 Code 0.1.15 is out, F3 Code build failed",
++    );
++    expect(getF3UpdateLink(failed)).toBe("https://run");
++    expect(getF3UpdateLink({ ...baseState, status: "available", f3Update: ready })).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/desktopUpdate.logic.ts b/apps/web/src/components/desktopUpdate.logic.ts
+index 2b1a22fdd..e6fe2d2bd 100644
+--- a/apps/web/src/components/desktopUpdate.logic.ts
++++ b/apps/web/src/components/desktopUpdate.logic.ts
+@@ -31,8 +31,36 @@ function desktopReleaseRepositoryUrl(repository: string | undefined): string {
+   return `https://github.com/${releaseRepository}/releases`;
+ }
+ 
++/** F3 Code: what the pill says about F3 Code's own builds, or null when it has nothing to say. */
++export function getF3UpdateText(
++  state: DesktopUpdateState,
++  resolve: MessageResolver = m,
++): string | null {
++  const update = state.f3Update;
++  if (update === undefined || update.kind === "none") return null;
++  const version = update.upstreamVersion;
++  if (update.kind === "follows")
++    return resolve(msg`T3 Code ${{ version }} is out, F3 Code follows`);
++  if (update.kind === "failed") {
++    return resolve(msg`T3 Code ${{ version }} is out, F3 Code build failed`);
++  }
++  if (state.status === "downloaded") return resolve(msg("Restart to update"));
++  if (state.status !== "available") return null;
++  return update.patchesOnly
++    ? resolve(msg("F3 Code update ready"))
++    : resolve(msg`F3 Code ${{ version }} is ready`);
++}
++
++/** F3 Code: the page a click opens instead of downloading (T3 release notes or the failed run). */
++export function getF3UpdateLink(state: DesktopUpdateState): string | null {
++  const update = state.f3Update;
++  return update?.kind === "follows" || update?.kind === "failed" ? update.url : null;
++}
++
+ /** The download RPC can beat the updater's downloadedVersion event; fall back to the requested version. */
+ export function getDesktopUpdateDownloadedVersion(state: DesktopUpdateState): string | null {
++  // F3 Code: a newer T3 Code without an F3 Code build is not an update this app can download.
++  if (getF3UpdateLink(state) !== null) return null;
+   return state.downloadedVersion ?? state.availableVersion;
+ }
+ 
+@@ -115,6 +143,8 @@ export function getDesktopUpdateButtonTooltip(
+   state: DesktopUpdateState,
+   resolve: MessageResolver = m,
+ ): string {
++  const f3Text = getF3UpdateText(state, resolve);
++  if (f3Text !== null) return f3Text;
+   if (
+     state.notAppliedVersion !== undefined &&
+     (state.status === "available" || state.status === "downloaded") &&
+@@ -190,6 +220,9 @@ export function getDesktopUpdateCardTitle(
+   state: DesktopUpdateState,
+   resolve: MessageResolver = m,
+ ): string {
++  if (state.errorContext === null && getF3UpdateText(state, resolve) !== null) {
++    return getDesktopUpdateButtonTooltip(state, resolve);
++  }
+   if (
+     state.errorContext === null &&
+     state.notAppliedVersion !== getDesktopUpdateDownloadedVersion(state)
+diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
+index 2c410b6a1..914b5ee80 100644
+--- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
++++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
+@@ -21,6 +21,8 @@ import {
+   getDesktopUpdateButtonTooltip,
+   getDesktopUpdateDownloadedVersion,
+   getDesktopUpdateIdleTooltip,
++  getF3UpdateLink,
++  getF3UpdateText,
+   getDesktopUpdateInstallConfirmationMessage,
+   installDesktopUpdate,
+   isDesktopUpdateButtonDisabled,
+@@ -241,7 +243,9 @@ function SidebarUpdateControl() {
+     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
+   const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
+   const checkProviderUpdates = useCheckProviderUpdates();
+-  const runsEverything = everything.hasUpdates && !isDownloading;
++  // F3 Code: news about F3 Code's own builds goes first; "update everything" cannot do it.
++  const runsEverything =
++    everything.hasUpdates && !isDownloading && (state ? getF3UpdateText(state) === null : true);
+   // A local update alone still confirms through the dialog when it would leave servers behind.
+   const confirmsEverything =
+     runsEverything ||
+@@ -318,6 +322,13 @@ function SidebarUpdateControl() {
+     if (!bridge || !state) return;
+     setIsActionPending(true);
+ 
++    // F3 Code: without an F3 Code build to download, open the T3 release notes or the failed run.
++    const f3Link = getF3UpdateLink(state);
++    if (f3Link !== null) {
++      void bridge.openExternal(f3Link).finally(() => setIsActionPending(false));
++      return;
++    }
++
+     if (action === "download") {
+       void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() =>
+         setIsActionPending(false),
+diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
+index ea99e7f1d..ea9d2fa19 100644
+--- a/packages/contracts/src/ipc.ts
++++ b/packages/contracts/src/ipc.ts
+@@ -299,8 +299,27 @@ export interface DesktopUpdateState {
+   channelBlockedByPolicy?: true;
+   /** The check failed only because this build's track differs from the saved `channel`. */
+   trackMismatch?: { readonly buildChannel: DesktopUpdateChannel };
++  /** F3 Code: the state of F3 Code's own builds (see DesktopF3Update). */
++  f3Update?: DesktopF3Update;
+ }
+ 
++/**
++ * F3 Code: a newer F3 Code build is ready for this platform, a newer T3 Code release has no
++ * F3 Code build yet (follows), its build failed, or nothing is new.
++ */
++export type DesktopF3Update =
++  | {
++      readonly kind: "ready";
++      readonly version: string;
++      readonly upstreamVersion: string;
++      readonly patchesOnly: boolean;
++      readonly asset: { readonly url: string; readonly name: string; readonly sha256: string };
++      readonly releaseUrl: string;
++    }
++  | { readonly kind: "follows"; readonly upstreamVersion: string; readonly url: string }
++  | { readonly kind: "failed"; readonly upstreamVersion: string; readonly url: string }
++  | { readonly kind: "none" };
++
+ export interface DesktopUpdateReleaseNote {
+   version: string;
+   items: ReadonlyArray<string>;
+@@ -344,6 +363,24 @@ export const DesktopUpdateStateSchema = Schema.Struct({
+   notAppliedVersion: Schema.optionalKey(Schema.String),
+   channelBlockedByPolicy: Schema.optionalKey(Schema.Literal(true)),
+   trackMismatch: Schema.optionalKey(Schema.Struct({ buildChannel: DesktopUpdateChannelSchema })),
++  f3Update: Schema.optionalKey(
++    Schema.Union([
++      Schema.Struct({
++        kind: Schema.Literal("ready"),
++        version: Schema.String,
++        upstreamVersion: Schema.String,
++        patchesOnly: Schema.Boolean,
++        asset: Schema.Struct({ url: Schema.String, name: Schema.String, sha256: Schema.String }),
++        releaseUrl: Schema.String,
++      }),
++      Schema.Struct({
++        kind: Schema.Literals(["follows", "failed"]),
++        upstreamVersion: Schema.String,
++        url: Schema.String,
++      }),
++      Schema.Struct({ kind: Schema.Literal("none") }),
++    ]),
++  ),
+ });
+ 
+ export const DesktopCliCommandStateSchema = Schema.Struct({
+diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
+index f6edd85dd..69d8e9544 100644
+--- a/scripts/build-desktop-artifact.ts
++++ b/scripts/build-desktop-artifact.ts
+@@ -967,6 +967,8 @@ interface StagePackageJson {
+   readonly version: string;
+   readonly buildVersion: string;
+   readonly t3codeCommitHash: string;
++  /** F3 Code: the T3 Code tag this build was made from, for the upstream version check. */
++  readonly f3UpstreamTag?: string;
+   readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
+   readonly private: true;
+   readonly packageManager: string;
+@@ -4078,6 +4080,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+     version: appVersion,
+     buildVersion: appVersion,
+     t3codeCommitHash: commitHash,
++    ...Option.match(yield* Config.String("F3_UPSTREAM_TAG").pipe(Config.option), {
++      onNone: () => ({}),
++      onSome: (f3UpstreamTag) => ({ f3UpstreamTag }),
++    }),
+     // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
+     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
+     private: true,
