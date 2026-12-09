@@ -12,10 +12,10 @@ lock with T3 Code and the two never run at once.
  .../src/app/DesktopAppIdentity.test.ts        |  7 ++-
  .../app/DesktopEarlyElectronStartup.test.ts   |  7 +++
  .../src/app/DesktopEarlyElectronStartup.ts    |  2 +-
- apps/desktop/src/app/DesktopEnvironment.ts    |  4 +-
+ apps/desktop/src/app/DesktopEnvironment.ts    |  8 +--
  scripts/build-desktop-artifact.test.ts        | 29 ++++++++++-
  scripts/build-desktop-artifact.ts             | 49 ++++++-------------
- 7 files changed, 57 insertions(+), 43 deletions(-)
+ 7 files changed, 60 insertions(+), 44 deletions(-)
 
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
 index 90dc65d43..1b36c8276 100644
@@ -85,7 +85,7 @@ index 3c571bcf0..e148b9eb2 100644
  const trimNonEmpty = (value: string | undefined): string | null => {
    const trimmed = value?.trim();
 diff --git a/apps/desktop/src/app/DesktopEnvironment.ts b/apps/desktop/src/app/DesktopEnvironment.ts
-index d012b5afe..daba8a10c 100644
+index d012b5afe..f5b95cf38 100644
 --- a/apps/desktop/src/app/DesktopEnvironment.ts
 +++ b/apps/desktop/src/app/DesktopEnvironment.ts
 @@ -86,7 +86,7 @@ export class DesktopEnvironment extends Context.Service<
@@ -106,6 +106,17 @@ index d012b5afe..daba8a10c 100644
    };
  }
  
+@@ -230,7 +230,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
+     branding,
+     displayName,
+     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
+-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
++      // F3 Code: the same id as the installer gives the shortcut (appId), so Windows shows the
++      // F3 icon on the taskbar instead of grouping the window with T3 Code.
++      isDevelopment ? "tools.franks.f3code.dev" : "tools.franks.f3code",
+     ),
+     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
+     linuxApplicationsDir,
 diff --git a/scripts/build-desktop-artifact.test.ts b/scripts/build-desktop-artifact.test.ts
 index 23e4a5ad7..e08b16558 100644
 --- a/scripts/build-desktop-artifact.test.ts
