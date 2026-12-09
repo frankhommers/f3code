@@ -1825,7 +1825,7 @@ index ea99e7f1d..ea9d2fa19 100644
  
  export const DesktopCliCommandStateSchema = Schema.Struct({
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index f6edd85dd..87b72018f 100644
+index aa02be3f1..e7a47929f 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -967,6 +967,10 @@ interface StagePackageJson {

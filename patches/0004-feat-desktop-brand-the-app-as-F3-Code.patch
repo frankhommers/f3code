@@ -9,13 +9,13 @@ so macOS keeps it apart from T3 Code. It keeps T3's data folders
 lock with T3 Code and the two never run at once.
 ---
  apps/desktop/package.json                     |  2 +-
- .../src/app/DesktopAppIdentity.test.ts        |  7 +++-
- .../app/DesktopEarlyElectronStartup.test.ts   |  7 ++++
+ .../src/app/DesktopAppIdentity.test.ts        |  7 ++-
+ .../app/DesktopEarlyElectronStartup.test.ts   |  7 +++
  .../src/app/DesktopEarlyElectronStartup.ts    |  2 +-
  apps/desktop/src/app/DesktopEnvironment.ts    |  4 +-
- scripts/build-desktop-artifact.test.ts        | 29 ++++++++++++-
- scripts/build-desktop-artifact.ts             | 41 +++++--------------
- 7 files changed, 53 insertions(+), 39 deletions(-)
+ scripts/build-desktop-artifact.test.ts        | 29 ++++++++++-
+ scripts/build-desktop-artifact.ts             | 49 ++++++-------------
+ 7 files changed, 57 insertions(+), 43 deletions(-)
 
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
 index 90dc65d43..1b36c8276 100644
@@ -161,7 +161,7 @@ index 23e4a5ad7..e08b16558 100644
      assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
      assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index be76b1fab..f6edd85dd 100644
+index be76b1fab..aa02be3f1 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
@@ -195,7 +195,7 @@ index be76b1fab..f6edd85dd 100644
      electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
      // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
      // binary as Node, and that mode still accepts inspector flags.
-@@ -2976,8 +2974,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -2976,12 +2974,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
      const repoRoot = yield* RepoRoot;
      buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
      buildConfig.linux = {
@@ -207,6 +207,11 @@ index be76b1fab..f6edd85dd 100644
        icon: "icons",
        category: "Development",
        synopsis: "Desktop GUI for coding agents",
+-      maintainer: "T3 Tools <hello@t3.codes>",
++      maintainer: "F3 Tools <f3@franks.tools>",
+       protocols: [
+         {
+           name: "T3 Code",
 @@ -2991,7 +2990,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
        desktop: {
          entry: {
@@ -254,3 +259,20 @@ index be76b1fab..f6edd85dd 100644
      version: appVersion,
      buildVersion: appVersion,
      t3codeCommitHash: commitHash,
+@@ -4104,10 +4083,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+     private: true,
+     packageManager: rootPackageJson.packageManager,
+     description:
+-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
++      "F3 Code (fork of T3 Code) is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+     license: "MIT",
+-    homepage: "https://t3.codes",
+-    author: "T3 Tools",
++    homepage: "https://github.com/frankhommers/f3code",
++    author: "F3 Tools",
+     main: "apps/desktop/dist-electron/boot.cjs",
+     build: yield* createBuildConfig(
+       options.platform,
+-- 
+2.56.1
+
