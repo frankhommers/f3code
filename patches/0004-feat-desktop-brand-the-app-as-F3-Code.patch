@@ -18,7 +18,7 @@ lock with T3 Code and the two never run at once.
  7 files changed, 60 insertions(+), 44 deletions(-)
 
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index 90dc65d43..1b36c8276 100644
+index 1d86ba198..e40d726e7 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -44,5 +44,5 @@
@@ -48,7 +48,7 @@ index 28073de5d..731b11285 100644
          { calls, environment },
        );
 diff --git a/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts b/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
-index a10bd63a9..623013586 100644
+index 84b12bd1e..45505c6a5 100644
 --- a/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
 +++ b/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
 @@ -3,12 +3,19 @@ import * as NodePath from "node:path";
@@ -72,7 +72,7 @@ index a10bd63a9..623013586 100644
  
    it("reads the persisted linux password-store preference before Electron is ready", () => {
 diff --git a/apps/desktop/src/app/DesktopEarlyElectronStartup.ts b/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
-index 3c571bcf0..e148b9eb2 100644
+index 33977d9aa..793a25520 100644
 --- a/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
 +++ b/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
 @@ -31,7 +31,7 @@ export interface EarlyLinuxElectronOptions {
@@ -118,7 +118,7 @@ index d012b5afe..f5b95cf38 100644
      linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
      linuxApplicationsDir,
 diff --git a/scripts/build-desktop-artifact.test.ts b/scripts/build-desktop-artifact.test.ts
-index 23e4a5ad7..e08b16558 100644
+index 8feb07c2e..dec453b7e 100644
 --- a/scripts/build-desktop-artifact.test.ts
 +++ b/scripts/build-desktop-artifact.test.ts
 @@ -363,6 +363,31 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
@@ -172,7 +172,7 @@ index 23e4a5ad7..e08b16558 100644
      assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
      assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index be76b1fab..aa02be3f1 100644
+index cc556e77b..7d6437dac 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
@@ -184,7 +184,7 @@ index be76b1fab..aa02be3f1 100644
  const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
  
  const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
-@@ -2806,10 +2806,8 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+@@ -2829,10 +2829,8 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
    return `${trimmed.slice(0, versionSeparator)}/${trimmed.slice(versionSeparator + 1)}`;
  }
  
@@ -197,7 +197,7 @@ index be76b1fab..aa02be3f1 100644
  }
  
  export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
-@@ -2832,7 +2830,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -2855,7 +2853,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
      afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
      appId: DESKTOP_APP_ID,
      productName: resolveDesktopProductName(version),
@@ -206,7 +206,7 @@ index be76b1fab..aa02be3f1 100644
      electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
      // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
      // binary as Node, and that mode still accepts inspector flags.
-@@ -2976,12 +2974,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -2999,12 +2997,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
      const repoRoot = yield* RepoRoot;
      buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
      buildConfig.linux = {
@@ -223,7 +223,7 @@ index be76b1fab..aa02be3f1 100644
        protocols: [
          {
            name: "T3 Code",
-@@ -2991,7 +2990,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3014,7 +3013,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
        desktop: {
          entry: {
            // Match Electron's WM_CLASS from setDesktopName so docks use this launcher.
@@ -232,7 +232,7 @@ index be76b1fab..aa02be3f1 100644
          },
        },
      };
-@@ -3002,27 +3001,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3025,27 +3024,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
            updateChannel === "nightly" ? "T3-Code-Nightly-${arch}.${ext}" : "T3-Code-${arch}.${ext}",
        };
      }
@@ -260,7 +260,7 @@ index be76b1fab..aa02be3f1 100644
    }
  
    if (platform === "win") {
-@@ -4095,7 +4073,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4119,7 +4097,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
        ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
        : undefined;
    const stagePackageJson: StagePackageJson = {
@@ -270,7 +270,7 @@ index be76b1fab..aa02be3f1 100644
      version: appVersion,
      buildVersion: appVersion,
      t3codeCommitHash: commitHash,
-@@ -4104,10 +4083,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4128,10 +4107,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
      private: true,
      packageManager: rootPackageJson.packageManager,
      description:
@@ -284,6 +284,3 @@ index be76b1fab..aa02be3f1 100644
      main: "apps/desktop/dist-electron/boot.cjs",
      build: yield* createBuildConfig(
        options.platform,
--- 
-2.56.1
-

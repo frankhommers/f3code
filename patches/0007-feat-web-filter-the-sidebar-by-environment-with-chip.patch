@@ -46,7 +46,7 @@ environment label.
  create mode 100644 apps/web/src/components/sidebar/SidebarEnvironmentFilter.tsx
 
 diff --git a/apps/web/src/commandPaletteBus.ts b/apps/web/src/commandPaletteBus.ts
-index b771eecd8..13e4e1c7a 100644
+index 7032c1a7a..bdb859697 100644
 --- a/apps/web/src/commandPaletteBus.ts
 +++ b/apps/web/src/commandPaletteBus.ts
 @@ -14,6 +14,8 @@ export interface CommandPaletteLinkedThreads {
@@ -71,11 +71,11 @@ index b771eecd8..13e4e1c7a 100644
      dispatchCommandPalette({
        _tag: "OpenAddProject",
 diff --git a/apps/web/src/components/CommandPalette.browser.test.tsx b/apps/web/src/components/CommandPalette.browser.test.tsx
-index 0d4497a8e..31faa9e79 100644
+index 391e398eb..5716a31dd 100644
 --- a/apps/web/src/components/CommandPalette.browser.test.tsx
 +++ b/apps/web/src/components/CommandPalette.browser.test.tsx
-@@ -165,6 +165,24 @@ describe("CommandPalette open intents", () => {
-     );
+@@ -184,6 +184,24 @@ describe("CommandPalette open intents", () => {
+     expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
    });
  
 +  it("lists only one environment's projects when opened for it", async () => {
@@ -100,7 +100,7 @@ index 0d4497a8e..31faa9e79 100644
      const environmentId = EnvironmentId.make("remote");
      setup({
 diff --git a/apps/web/src/components/CommandPalette.logic.ts b/apps/web/src/components/CommandPalette.logic.ts
-index 86294d6d3..9b10d34b0 100644
+index 9e0558ee4..478d80a7f 100644
 --- a/apps/web/src/components/CommandPalette.logic.ts
 +++ b/apps/web/src/components/CommandPalette.logic.ts
 @@ -90,7 +90,12 @@ export interface WorkspaceFolderPickerTarget {
@@ -139,10 +139,10 @@ index 86294d6d3..9b10d34b0 100644
        return openWithIntent({ kind: "change-theme" });
    }
 diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
-index 60a7bbbdd..9633f3498 100644
+index 0168e41fb..084e68234 100644
 --- a/apps/web/src/components/CommandPalette.tsx
 +++ b/apps/web/src/components/CommandPalette.tsx
-@@ -708,8 +708,30 @@ function OpenCommandPaletteDialog(props: {
+@@ -750,8 +750,30 @@ function OpenCommandPaletteDialog(props: {
      defaultProjectRef,
      handleNewThread,
    });
@@ -174,7 +174,7 @@ index 60a7bbbdd..9633f3498 100644
      preferredProjectRef: contextualProjectRef,
    });
    const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
-@@ -877,7 +899,9 @@ function OpenCommandPaletteDialog(props: {
+@@ -919,7 +941,9 @@ function OpenCommandPaletteDialog(props: {
    const currentProjectEnvironmentId =
      activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
    const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
@@ -186,7 +186,7 @@ index 60a7bbbdd..9633f3498 100644
      environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
        ?.environment.capabilities.triage === true;
 diff --git a/apps/web/src/components/Sidebar.logic.test.ts b/apps/web/src/components/Sidebar.logic.test.ts
-index eb39e6e37..00638c8f7 100644
+index 9b98c032b..a2372968a 100644
 --- a/apps/web/src/components/Sidebar.logic.test.ts
 +++ b/apps/web/src/components/Sidebar.logic.test.ts
 @@ -14,6 +14,7 @@ import {
@@ -197,7 +197,7 @@ index eb39e6e37..00638c8f7 100644
    resolveScopedNewThreadProjectRef,
    deleteSelectedThreadEntries,
    getFallbackThreadIdAfterDelete,
-@@ -731,7 +732,7 @@ describe("resolveSidebarRouteReveal", () => {
+@@ -1010,7 +1011,7 @@ describe("resolveSidebarRouteReveal", () => {
          delegatedUnderParent: new Set(),
          findThread,
        }),
@@ -206,7 +206,7 @@ index eb39e6e37..00638c8f7 100644
    });
  });
  
-@@ -801,6 +802,31 @@ describe("shouldCreateNewThreadInCurrentProject", () => {
+@@ -1080,6 +1081,31 @@ describe("shouldCreateNewThreadInCurrentProject", () => {
    });
  });
  
@@ -239,10 +239,10 @@ index eb39e6e37..00638c8f7 100644
    const local = { environmentId: "env-local", projectId: "api" };
    const remote = { environmentId: "env-remote", projectId: "api-remote" };
 diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
-index 488d16396..c8745fe0b 100644
+index 53b0697d6..fb5501c69 100644
 --- a/apps/web/src/components/Sidebar.logic.ts
 +++ b/apps/web/src/components/Sidebar.logic.ts
-@@ -792,6 +792,32 @@ export function resolveScopedNewThreadProjectRef<
+@@ -1073,6 +1073,32 @@ export function resolveScopedNewThreadProjectRef<
    );
  }
  
@@ -276,26 +276,26 @@ index 488d16396..c8745fe0b 100644
    items: readonly TItem[];
    preferredIds: readonly TId[];
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 8377ced3a..afafcf67e 100644
+index 2ed4e0872..b5ecd2962 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -118,6 +118,7 @@ import { readLocalApi } from "../localApi";
+@@ -113,6 +113,7 @@ import { readLocalApi } from "../localApi";
  import { configuredHostedAppUrl } from "../hostedPairing";
  import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
  import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 +import { SidebarEnvironmentFilter } from "./sidebar/SidebarEnvironmentFilter";
  import {
    buildProjectGroups,
-   groupIconFallbacks,
-@@ -218,6 +219,7 @@ import {
+   memberIconFallbacks,
+@@ -213,6 +214,7 @@ import {
+   threadGroupDestinations,
    planSidebarThreadDrop,
-   reduceSidebarProjectScopeMenuState,
    resolveAdjacentThreadId,
 +  resolveEnvironmentNewThreadProjectRef,
    resolveSidebarSweepKeys,
    resolveSidebarDropTarget,
    resolveSidebarDropVerb,
-@@ -404,6 +406,15 @@ interface SidebarThreadPartitionInput {
+@@ -436,6 +438,15 @@ interface SidebarThreadPartitionInput {
    readonly clockKey: string;
  }
  
@@ -311,7 +311,7 @@ index 8377ced3a..afafcf67e 100644
  function scrollSidebarToTop(content: HTMLElement | null) {
    content?.closest("[data-slot=scroll-area-viewport]")?.scrollTo({ top: 0 });
  }
-@@ -439,6 +450,7 @@ function routeThreadOnly(
+@@ -471,6 +482,7 @@ function routeThreadOnly(
  function useSidebarThreads(input: {
    readonly projectScopeKey: string | null;
    readonly scopedProjectKeys: ReadonlySet<string> | null;
@@ -319,7 +319,7 @@ index 8377ced3a..afafcf67e 100644
    readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
    readonly connectedEnvironmentIds: readonly EnvironmentId[];
    readonly optimisticDrop: SidebarOptimisticDrop | null;
-@@ -454,6 +466,7 @@ function useSidebarThreads(input: {
+@@ -486,6 +498,7 @@ function useSidebarThreads(input: {
    const {
      projectScopeKey,
      scopedProjectKeys,
@@ -327,7 +327,7 @@ index 8377ced3a..afafcf67e 100644
      serverConfigs,
      connectedEnvironmentIds,
      optimisticDrop,
-@@ -523,7 +536,9 @@ function useSidebarThreads(input: {
+@@ -555,7 +568,9 @@ function useSidebarThreads(input: {
    // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
    const olderSettledShelf = useOlderSettledShelf({
      scopes: resolveOlderSettledScopes({
@@ -338,7 +338,7 @@ index 8377ced3a..afafcf67e 100644
        scopedProjectKeys,
      }),
      expanded: settledShelfExpanded,
-@@ -1048,6 +1063,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1079,6 +1094,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    const projectGroupsRef = useRef(projectGroups);
    const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
    const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
@@ -348,13 +348,13 @@ index 8377ced3a..afafcf67e 100644
 +  );
 +  const persistedEnvironmentOrder = useUiStateStore((store) => store.sidebarEnvironmentOrder);
 +  const setPersistedEnvironmentOrder = useUiStateStore((store) => store.setSidebarEnvironmentOrder);
-   const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
-     reduceSidebarProjectScopeMenuState,
-     { open: false, query: "" },
-@@ -1128,6 +1149,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
+   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
+   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
+@@ -1155,6 +1176,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      setPersistedProjectScopeKeys(keys);
      scrollSidebarToTop(sidebarContentRef.current);
-   };
+   });
 +  const setEnvironmentScopeIds = (environmentIds: readonly string[]) => {
 +    clearSelection();
 +    setPersistedEnvironmentScopeIds(environmentIds);
@@ -382,7 +382,7 @@ index 8377ced3a..afafcf67e 100644
    // A scope whose project is gone reads as all projects once every snapshot has
    // loaded. The stored keys are left alone, so the scope returns with its project.
    // An archived project's scope reads as all projects, matching the menu.
-@@ -1187,21 +1232,43 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1202,21 +1247,43 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    // scrolled away; a remount starts at the top, so each mount scrolls to the open
    // thread once. Render decides the widening, so the first frame of the new route
    // already lists the row; the active row's ref callback scrolls to it.
@@ -437,10 +437,10 @@ index 8377ced3a..afafcf67e 100644
 +    }
 +    setEnvironmentScopeIds(selected && environmentScopeIds.length === 1 ? [] : [environmentId]);
 +  };
-   const toggleProjectScopeKey = (key: string) =>
+   const toggleProjectScopeKey = useStableCallback((key: string) =>
      setProjectScopeKeys(
        projectScopeKeys.includes(key)
-@@ -1212,12 +1279,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1228,12 +1295,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    // scope. Route changes arrive from history, links and the palette, and only this
    // component holds the project groups that decide a widening, so no single
    // navigation handler can make the write.
@@ -464,7 +464,7 @@ index 8377ced3a..afafcf67e 100644
    const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
    const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
    if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
-@@ -1257,7 +1331,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1256,7 +1330,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
            }),
          )
        : undefined;
@@ -477,8 +477,8 @@ index 8377ced3a..afafcf67e 100644
      ...(scopedProjectGroups.length === 0
        ? {}
        : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
-@@ -1305,6 +1383,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-   );
+@@ -1288,6 +1366,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const { canPinProjectGroup: canPinProject, setProjectGroupPinned } = useProjectPin();
    const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
      if (isMobile) setOpenMobile(false);
 +    const [onlyEnvironmentId, ...otherEnvironmentIds] = environmentScopeIds;
@@ -497,7 +497,7 @@ index 8377ced3a..afafcf67e 100644
      const [entry] = buildSidebarProjectPickerEntries({
        groups: [group],
        preferredProjectRef: resolveThreadActionProjectRef({
-@@ -1315,6 +1406,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1298,6 +1389,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      const target = entry?.targetProject ?? group;
      void handleNewThread(scopeProjectRef(target.environmentId, target.id));
    });
@@ -526,7 +526,7 @@ index 8377ced3a..afafcf67e 100644
    const handleProjectFolderContextMenu = useStableCallback(
      (
        group: SidebarProjectSnapshot,
-@@ -1400,18 +1513,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1383,18 +1496,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    } = useSidebarThreads({
      projectScopeKey,
      scopedProjectKeys,
@@ -559,7 +559,7 @@ index 8377ced3a..afafcf67e 100644
        : null,
      keepEmptyFolders: (group) =>
        scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
-@@ -3242,6 +3364,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3461,6 +3583,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      : null;
  
    const handleNewThreadClick = (event?: ReactMouseEvent) => {
@@ -578,7 +578,7 @@ index 8377ced3a..afafcf67e 100644
      const scopedProjectRef = resolveScopedNewThreadProjectRef({
        shiftKey: event?.shiftKey ?? false,
        // The folder sidebar's header button always opens the picker.
-@@ -3555,6 +3689,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3550,6 +3684,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                activeSearchResultIndex={activeSearchResultIndex}
                onClearSearch={clearThreadSearch}
              />
@@ -892,155 +892,155 @@ index fb7a78022..148821461 100644
 +  return { pendingKey, widensScope, widensEnvironmentScope };
  }
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index 5f17ee384..9fed1c56b 100644
+index d5695508a..23de8b2ad 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
-@@ -23105,5 +23105,8 @@
-   "b04d07a7e53f477b": "Das OpenRouter-Modell, das dein Diktat transkribiert.",
-   "e7099a2abf7a2773": "tts text to speech sprachausgabe vorlesen sprechen stimme wiedergabe Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["Pull Requests ", ["references"], " werden beobachtet"],
--  "8aa9ad39cfb09049": "Das Relay begrenzt Agentenaktivitäts-Updates von dieser Umgebung."
-+  "8aa9ad39cfb09049": "Das Relay begrenzt Agentenaktivitäts-Updates von dieser Umgebung.",
+@@ -23491,5 +23491,8 @@
+   "020d18c320e5dd3f": "Nach unten",
+   "f706aecb14cff5d5": ["Eingabe: ", ["tokens"], ", ", ["cached"], " im Cache"],
+   "4dfea773d58f15a8": ["Eingabe: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["Ausgabe: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["Ausgabe: ", ["tokens"]],
 +  "144c36399c2bc6d0": "Nach Umgebung filtern",
 +  "a65ad03dda72be9a": "Alle",
 +  "255cee0e782b345c": "Neuer Thread in…"
  }
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index 69445015e..db8ca4128 100644
+index 868b828c4..70498d472 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
-@@ -22744,5 +22744,8 @@
-   "b04d07a7e53f477b": "The OpenRouter model that transcribes your dictation.",
-   "e7099a2abf7a2773": "tts text to speech speak read aloud Grok OpenRouter ElevenLabs voice playback",
-   "9cbfb8fc9be6b579": ["Watching pull requests ", ["references"]],
--  "8aa9ad39cfb09049": "Relay is limiting agent activity updates from this environment."
-+  "8aa9ad39cfb09049": "Relay is limiting agent activity updates from this environment.",
+@@ -23121,5 +23121,8 @@
+   "020d18c320e5dd3f": "Move down",
+   "f706aecb14cff5d5": ["Input: ", ["tokens"], ", ", ["cached"], " cached"],
+   "4dfea773d58f15a8": ["Input: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["Output: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
 +  "144c36399c2bc6d0": "Filter by environment",
 +  "a65ad03dda72be9a": "All",
 +  "255cee0e782b345c": "New thread in…"
  }
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index 337690bb0..f8860b2ed 100644
+index 91a6da805..bc70232ae 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
-@@ -23030,5 +23030,8 @@
-   "b04d07a7e53f477b": "El modelo de OpenRouter que transcribe tu dictado.",
-   "e7099a2abf7a2773": "tts texto a voz hablar leer en voz alta voz reproducción Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["Siguiendo las solicitudes de incorporación ", ["references"]],
--  "8aa9ad39cfb09049": "El relay está limitando las actualizaciones de actividad del agente de este entorno."
-+  "8aa9ad39cfb09049": "El relay está limitando las actualizaciones de actividad del agente de este entorno.",
+@@ -23421,5 +23421,8 @@
+   "020d18c320e5dd3f": "Bajar",
+   "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " en caché"],
+   "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["Salida: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["Salida: ", ["tokens"]],
 +  "144c36399c2bc6d0": "Filtrar por entorno",
 +  "a65ad03dda72be9a": "Todos",
 +  "255cee0e782b345c": "Nuevo hilo en…"
  }
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index d70b0afd1..ebf1fa45c 100644
+index 491244b3a..9da8ea7e9 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
-@@ -23141,5 +23141,8 @@
-   "b04d07a7e53f477b": "Le modèle OpenRouter qui transcrit votre dictée.",
-   "e7099a2abf7a2773": "tts synthèse vocale parler lecture à voix haute voix lecture Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["Suivi des demandes de fusion ", ["references"]],
--  "8aa9ad39cfb09049": "Le relais limite les mises à jour d'activité de l'agent provenant de cet environnement."
-+  "8aa9ad39cfb09049": "Le relais limite les mises à jour d'activité de l'agent provenant de cet environnement.",
+@@ -23528,5 +23528,8 @@
+   "020d18c320e5dd3f": "Descendre",
+   "f706aecb14cff5d5": ["Entrée : ", ["tokens"], ", ", ["cached"], " en cache"],
+   "4dfea773d58f15a8": ["Entrée : ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]]
++  "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]],
 +  "144c36399c2bc6d0": "Filtrer par environnement",
 +  "a65ad03dda72be9a": "Tous",
 +  "255cee0e782b345c": "Nouveau fil dans…"
  }
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index 4330c9d28..529916f42 100644
+index 912d1f6e0..515b22f95 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
-@@ -22020,5 +22020,8 @@
-   "b04d07a7e53f477b": "音声入力を文字起こしする OpenRouter のモデル。",
-   "e7099a2abf7a2773": "tts 音声合成 読み上げ 音声 再生 Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["プルリクエスト ", ["references"], " を監視中"],
--  "8aa9ad39cfb09049": "リレーがこの環境からのエージェントアクティビティの更新を制限しています。"
-+  "8aa9ad39cfb09049": "リレーがこの環境からのエージェントアクティビティの更新を制限しています。",
+@@ -22382,5 +22382,8 @@
+   "020d18c320e5dd3f": "下へ移動",
+   "f706aecb14cff5d5": ["入力: ", ["tokens"], ", ", ["cached"], " キャッシュ済み"],
+   "4dfea773d58f15a8": ["入力: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["出力: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["出力: ", ["tokens"]],
 +  "144c36399c2bc6d0": "環境で絞り込む",
 +  "a65ad03dda72be9a": "すべて",
 +  "255cee0e782b345c": "新しいスレッドの場所…"
  }
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index 8eb7408c0..8818c7076 100644
+index 67590f70e..7d752cb70 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
-@@ -21853,5 +21853,8 @@
-   "b04d07a7e53f477b": "받아쓰기를 전사하는 OpenRouter 모델입니다.",
-   "e7099a2abf7a2773": "tts 텍스트 음성 변환 소리 내어 읽기 음성 재생 Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["풀 리퀘스트 ", ["references"], " 감시 중"],
--  "8aa9ad39cfb09049": "릴레이가 이 환경의 에이전트 활동 업데이트를 제한하고 있습니다."
-+  "8aa9ad39cfb09049": "릴레이가 이 환경의 에이전트 활동 업데이트를 제한하고 있습니다.",
+@@ -22215,5 +22215,8 @@
+   "020d18c320e5dd3f": "아래로 이동",
+   "f706aecb14cff5d5": ["입력: ", ["tokens"], ", ", ["cached"], " 캐시됨"],
+   "4dfea773d58f15a8": ["입력: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["출력: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["출력: ", ["tokens"]],
 +  "144c36399c2bc6d0": "환경별 필터",
 +  "a65ad03dda72be9a": "전체",
 +  "255cee0e782b345c": "새 스레드 위치…"
  }
 diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
-index 09f52dca2..3370a88ae 100644
+index d925c500b..db8b41448 100644
 --- a/apps/web/src/i18n/translations/pl.json
 +++ b/apps/web/src/i18n/translations/pl.json
-@@ -24671,5 +24671,8 @@
-   "b04d07a7e53f477b": "Model OpenRouter, który transkrybuje Twoje dyktowanie.",
-   "e7099a2abf7a2773": "tts text to speech synteza mowy czytanie na głos czytaj mów głos odtwarzanie Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["Obserwowanie pull requestów ", ["references"]],
--  "8aa9ad39cfb09049": "Relay ogranicza aktualizacje aktywności agenta z tego środowiska."
-+  "8aa9ad39cfb09049": "Relay ogranicza aktualizacje aktywności agenta z tego środowiska.",
+@@ -25067,5 +25067,8 @@
+   "020d18c320e5dd3f": "Przenieś niżej",
+   "f706aecb14cff5d5": ["Wejście: ", ["tokens"], ", ", ["cached"], " z pamięci podręcznej"],
+   "4dfea773d58f15a8": ["Wejście: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]],
 +  "144c36399c2bc6d0": "Filtruj według środowiska",
 +  "a65ad03dda72be9a": "Wszystkie",
 +  "255cee0e782b345c": "Nowy wątek w…"
  }
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index 653c83ab7..db45ac184 100644
+index 99d5da89b..8ad04d841 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
-@@ -23046,5 +23046,8 @@
-   "b04d07a7e53f477b": "O modelo do OpenRouter que transcreve seu ditado.",
-   "e7099a2abf7a2773": "tts texto para fala ler em voz alta voz reprodução Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["Monitorando os pull requests ", ["references"]],
--  "8aa9ad39cfb09049": "O relay está limitando as atualizações de atividade do agente deste ambiente."
-+  "8aa9ad39cfb09049": "O relay está limitando as atualizações de atividade do agente deste ambiente.",
+@@ -23429,5 +23429,8 @@
+   "020d18c320e5dd3f": "Mover para baixo",
+   "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " em cache"],
+   "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["Saída: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["Saída: ", ["tokens"]],
 +  "144c36399c2bc6d0": "Filtrar por ambiente",
 +  "a65ad03dda72be9a": "Todos",
 +  "255cee0e782b345c": "Novo thread em…"
  }
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index ecf9b7255..c410c6fa9 100644
+index d1bdbc74e..5ac535787 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -24509,5 +24509,8 @@
-   "b04d07a7e53f477b": "Модель OpenRouter, которая расшифровывает ваш диктант.",
-   "e7099a2abf7a2773": "tts синтез речи озвучка чтение вслух голос воспроизведение Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["Отслеживание пул-реквестов ", ["references"]],
--  "8aa9ad39cfb09049": "Relay ограничивает обновления активности агента из этой среды."
-+  "8aa9ad39cfb09049": "Relay ограничивает обновления активности агента из этой среды.",
+@@ -24913,5 +24913,8 @@
+   "020d18c320e5dd3f": "Переместить вниз",
+   "f706aecb14cff5d5": ["Ввод: ", ["tokens"], ", ", ["cached"], " из кэша"],
+   "4dfea773d58f15a8": ["Ввод: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["Вывод: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["Вывод: ", ["tokens"]],
 +  "144c36399c2bc6d0": "Фильтр по окружению",
 +  "a65ad03dda72be9a": "Все",
 +  "255cee0e782b345c": "Новый тред в…"
  }
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index 1be5b5f26..e8e2ebcf3 100644
+index e2a657fa1..110543e37 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
-@@ -22879,5 +22879,8 @@
-   "b04d07a7e53f477b": "OpenRouter-modellen som transkriberar din diktering.",
-   "e7099a2abf7a2773": "tts text till tal uppläsning läs upp röst uppspelning Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["Bevakar pull requests ", ["references"]],
--  "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön."
-+  "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön.",
+@@ -23262,5 +23262,8 @@
+   "020d18c320e5dd3f": "Flytta ned",
+   "f706aecb14cff5d5": ["Indata: ", ["tokens"], ", ", ["cached"], " cachade"],
+   "4dfea773d58f15a8": ["Indata: ", ["tokens"]],
+-  "a9de1f058a7e1f55": ["Utdata: ", ["tokens"]]
++  "a9de1f058a7e1f55": ["Utdata: ", ["tokens"]],
 +  "144c36399c2bc6d0": "Filtrera efter miljö",
 +  "a65ad03dda72be9a": "Alla",
 +  "255cee0e782b345c": "Ny tråd i…"
  }
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index 383c316f2..35c6c6fc7 100644
+index 304e4f672..52e8e1f25 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
-@@ -21472,5 +21472,8 @@
-   "b04d07a7e53f477b": "用于转写你的听写内容的 OpenRouter 模型。",
-   "e7099a2abf7a2773": "tts 文字转语音 朗读 语音 播放 Grok OpenRouter ElevenLabs",
-   "9cbfb8fc9be6b579": ["正在监视拉取请求 ", ["references"]],
--  "8aa9ad39cfb09049": "中继正在限制来自此环境的智能体活动更新。"
-+  "8aa9ad39cfb09049": "中继正在限制来自此环境的智能体活动更新。",
+@@ -21838,5 +21838,8 @@
+   "020d18c320e5dd3f": "下移",
+   "f706aecb14cff5d5": ["输入：", ["tokens"], ", ", ["cached"], " 已缓存"],
+   "4dfea773d58f15a8": ["输入：", ["tokens"]],
+-  "a9de1f058a7e1f55": ["输出：", ["tokens"]]
++  "a9de1f058a7e1f55": ["输出：", ["tokens"]],
 +  "144c36399c2bc6d0": "按环境筛选",
 +  "a65ad03dda72be9a": "全部",
 +  "255cee0e782b345c": "新建会话于…"
@@ -1170,6 +1170,3 @@ index 8cd592e2c..8a91bbf54 100644
    setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
    setProjectExpanded: (projectIds, expanded) =>
      set((state) => setProjectExpanded(state, projectIds, expanded)),
--- 
-2.56.1
-

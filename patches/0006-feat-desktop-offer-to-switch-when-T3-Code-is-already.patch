@@ -21,7 +21,7 @@ where taskkill without /F asks it to close.
  create mode 100644 apps/desktop/src/app/DesktopSharedDataSwitch.ts
 
 diff --git a/apps/desktop/src/app/DesktopClerk.ts b/apps/desktop/src/app/DesktopClerk.ts
-index e84dea472..d8a11e76d 100644
+index d2e18f7ee..ebdf5f01c 100644
 --- a/apps/desktop/src/app/DesktopClerk.ts
 +++ b/apps/desktop/src/app/DesktopClerk.ts
 @@ -20,6 +20,7 @@ import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/rela
@@ -32,7 +32,7 @@ index e84dea472..d8a11e76d 100644
  import * as DesktopUserData from "./DesktopUserData.ts";
  import * as DesktopEnvironment from "./DesktopEnvironment.ts";
  import * as DesktopWebLinks from "./DesktopWebLinks.ts";
-@@ -110,6 +111,14 @@ export const make = Effect.gen(function* () {
+@@ -113,6 +114,14 @@ export const make = Effect.gen(function* () {
  
    // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.
    if (!(yield* electronApp.requestSingleInstanceLock)) {
@@ -284,6 +284,3 @@ index 000000000..39a8ab6a6
 +  Electron.app.exit(0);
 +  return true;
 +}
--- 
-2.56.1
-

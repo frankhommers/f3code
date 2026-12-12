@@ -14,16 +14,16 @@ and metrics still go only to the endpoint you configure.
  4 files changed, 16 insertions(+), 89 deletions(-)
 
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index 9211cd794..b7aa6848d 100644
+index cffb7dfe3..8bc6116e0 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -907,7 +907,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+@@ -923,7 +923,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
    Layer.provideMerge(TraceDiagnostics.layer),
    Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
    // Layers memoize by reference, so this is the same policy the settings layer reads.
 -  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
 +  Layer.provideMerge(AnalyticsService.layerDisabled),
-   Layer.provideMerge(ExternalLauncher.layer),
+   Layer.provideMerge(layerExternalLauncher),
    Layer.provideMerge(RemoteOpenTargets.layer),
    Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),
 diff --git a/apps/server/src/telemetry/AnalyticsService.ts b/apps/server/src/telemetry/AnalyticsService.ts
@@ -60,10 +60,10 @@ index fda1e240e..cb7850960 100644
 +  }),
 +);
 diff --git a/apps/web/src/components/settings/LabsSettingsPanel.tsx b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-index 9a969e682..9465c448c 100644
+index fb6b014e5..86edafbc5 100644
 --- a/apps/web/src/components/settings/LabsSettingsPanel.tsx
 +++ b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-@@ -3,7 +3,6 @@ import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels
+@@ -6,7 +6,6 @@ import {
  import { useAuth } from "@clerk/react";
  import { Link } from "@tanstack/react-router";
  import {
@@ -71,7 +71,7 @@ index 9a969e682..9465c448c 100644
    DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
    GUEST_LINK_HOST_MAX_LENGTH,
    MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
-@@ -52,7 +51,6 @@ export function LabsSettingsPanel() {
+@@ -57,7 +56,6 @@ export function LabsSettingsPanel() {
          <McpGatewayRow />
          <SimlockHostsRow />
          <FastWorktreeCheckoutRow />
@@ -79,7 +79,7 @@ index 9a969e682..9465c448c 100644
        </SettingsSection>
      </SettingsPageContainer>
    );
-@@ -214,9 +212,7 @@ function GuestLinkAddressRow() {
+@@ -265,9 +263,7 @@ function GuestLinkAddressRow() {
            size="sm"
            className="w-full sm:w-56"
            aria-label={"Guest link address"}
@@ -90,7 +90,7 @@ index 9a969e682..9465c448c 100644
            autoCapitalize="none"
            spellCheck={false}
            maxLength={GUEST_LINK_HOST_MAX_LENGTH}
-@@ -470,74 +466,3 @@ function FastWorktreeCheckoutRow() {
+@@ -488,74 +484,3 @@ function FastWorktreeCheckoutRow() {
      />
    );
  }
@@ -166,11 +166,11 @@ index 9a969e682..9465c448c 100644
 -  );
 -}
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index eaecc4702..c3a520b3d 100644
+index e8c6915dc..e1a057386 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -1098,16 +1098,6 @@ const SETTINGS_SEARCH_ITEMS = [
-       msg("Top Span Names"),
+@@ -1153,16 +1153,6 @@ const SETTINGS_SEARCH_ITEMS = [
+       msg("Instrumented application I/O"),
      ],
    },
 -  {
