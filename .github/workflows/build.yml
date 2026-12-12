@@ -41,7 +41,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Pick the T3 Code release
         id: pick
         env:
@@ -96,7 +96,7 @@ jobs:
       - name: Keep line endings as they are (patches must apply byte for byte)
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Linux build packages
         if: matrix.platform != 'mac'
@@ -200,7 +200,7 @@ jobs:
           scripts/check-no-telemetry.sh unpacked
           [ -n "$(find unpacked -name app.asar)" ] || { echo "no app.asar in the installer"; exit 1; }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.key }}
           path: ${{ matrix.asset }}
@@ -217,8 +217,8 @@ jobs:
       # Fine-grained token with contents write on frankhommers/homebrew-tap; without it the cask stays as it is.
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_UPDATE_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: assets
           merge-multiple: true
