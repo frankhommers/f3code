@@ -27,20 +27,21 @@ The build records its T3 Code tag from F3_UPSTREAM_TAG in the packaged
 package.json.
 ---
  apps/desktop/src/app/DesktopAppIdentity.ts    |  22 +-
- apps/desktop/src/updates/DesktopUpdates.ts    | 223 ++++++++++++-
- .../src/updates/F3ReleaseCheck.test.ts        | 312 ++++++++++++++++++
- apps/desktop/src/updates/F3ReleaseCheck.ts    | 280 ++++++++++++++++
+ apps/desktop/src/updates/DesktopUpdates.ts    | 225 +++++++++++-
+ .../src/updates/F3ReleaseCheck.test.ts        | 319 ++++++++++++++++++
+ apps/desktop/src/updates/F3ReleaseCheck.ts    | 289 ++++++++++++++++
  .../desktop/src/updates/F3SelfInstall.test.ts | 194 +++++++++++
  apps/desktop/src/updates/F3SelfInstall.ts     | 214 ++++++++++++
  .../src/updates/UpstreamVersionCheck.test.ts  |  36 ++
  .../src/updates/UpstreamVersionCheck.ts       |  63 ++++
- .../src/window/DesktopApplicationMenu.ts      |  51 ++-
- .../components/desktopUpdate.logic.test.ts    |  54 +++
- .../web/src/components/desktopUpdate.logic.ts |  33 ++
- .../components/sidebar/SidebarUpdatePill.tsx  |  13 +-
- packages/contracts/src/ipc.ts                 |  37 +++
+ .../src/window/DesktopApplicationMenu.ts      |  62 +++-
+ .../components/desktopUpdate.logic.test.ts    | 104 ++++++
+ .../web/src/components/desktopUpdate.logic.ts | 126 +++++++
+ .../sidebar/DesktopUpdateStatusIcon.tsx       |  25 +-
+ .../components/sidebar/SidebarUpdatePill.tsx  | 111 +++++-
+ packages/contracts/src/ipc.ts                 |  59 ++++
  scripts/build-desktop-artifact.ts             |  12 +
- 14 files changed, 1535 insertions(+), 9 deletions(-)
+ 15 files changed, 1837 insertions(+), 24 deletions(-)
  create mode 100644 apps/desktop/src/updates/F3ReleaseCheck.test.ts
  create mode 100644 apps/desktop/src/updates/F3ReleaseCheck.ts
  create mode 100644 apps/desktop/src/updates/F3SelfInstall.test.ts
@@ -96,7 +97,7 @@ index 5fd6983c6..fc12b7c99 100644
  
      if (environment.platform === "win32") {
 diff --git a/apps/desktop/src/updates/DesktopUpdates.ts b/apps/desktop/src/updates/DesktopUpdates.ts
-index d7202a50c..e6d586503 100644
+index d7202a50c..ed6f82c8e 100644
 --- a/apps/desktop/src/updates/DesktopUpdates.ts
 +++ b/apps/desktop/src/updates/DesktopUpdates.ts
 @@ -41,6 +41,12 @@ import * as IpcChannels from "../ipc/channels.ts";
@@ -112,7 +113,7 @@ index d7202a50c..e6d586503 100644
  import {
    normalizeDesktopUpdateReleaseNotes,
    releaseNotesOfOfferedVersion,
-@@ -446,6 +452,115 @@ export const make = Effect.gen(function* () {
+@@ -446,6 +452,117 @@ export const make = Effect.gen(function* () {
    const stateChanges = yield* PubSub.sliding<DesktopUpdateState>(16);
    // Serialize writes and publishes against subscription so snapshots cannot overlap the first change.
    const stateMutex = yield* Semaphore.make(1);
@@ -141,10 +142,15 @@ index d7202a50c..e6d586503 100644
 +    if (
 +      update.kind !== "ready" ||
 +      Option.isNone(httpClient) ||
-+      // @effect-diagnostics-next-line globalProcess:off
 +      !F3SelfInstall.canSelfInstall(process.execPath, environment.platform, process.env)
 +    ) {
-+      yield* openF3Page(update.kind === "ready" ? update.releaseUrl : update.url);
++      yield* openF3Page(
++        update.kind === "ready"
++          ? update.releaseUrl
++          : update.kind === "follows" && update.buildUrl
++            ? update.buildUrl
++            : update.url,
++      );
 +      return Option.some({ accepted: true, completed: false, state: offered });
 +    }
 +    yield* updateState((state) => ({
@@ -193,11 +199,8 @@ index d7202a50c..e6d586503 100644
 +    const installed = yield* F3SelfInstall.install({
 +      downloaded: downloaded.value,
 +      platform: environment.platform,
-+      // @effect-diagnostics-next-line globalProcess:off
 +      executablePath: process.execPath,
-+      // @effect-diagnostics-next-line globalProcess:off
 +      env: process.env,
-+      // @effect-diagnostics-next-line globalProcess:off
 +      pid: process.pid,
 +    }).pipe(Effect.exit);
 +    if (Exit.isFailure(installed)) {
@@ -228,7 +231,7 @@ index d7202a50c..e6d586503 100644
  
    const emitState = Ref.get(updateStateRef).pipe(
      Effect.flatMap((state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state)),
-@@ -1458,6 +1573,91 @@ export const make = Effect.gen(function* () {
+@@ -1458,6 +1575,91 @@ export const make = Effect.gen(function* () {
          ),
        );
        if (Option.isSome(disabledReason)) {
@@ -320,7 +323,7 @@ index d7202a50c..e6d586503 100644
          return;
        }
        yield* Ref.set(updaterConfiguredRef, true);
-@@ -1573,6 +1773,10 @@ export const make = Effect.gen(function* () {
+@@ -1573,6 +1775,10 @@ export const make = Effect.gen(function* () {
      ) {
        yield* Effect.annotateCurrentSpan({ reason });
        if (!(yield* Ref.get(updaterConfiguredRef))) {
@@ -331,7 +334,7 @@ index d7202a50c..e6d586503 100644
          return {
            checked: false,
            state: yield* Ref.get(updateStateRef),
-@@ -1585,6 +1789,8 @@ export const make = Effect.gen(function* () {
+@@ -1585,6 +1791,8 @@ export const make = Effect.gen(function* () {
        };
      }),
      download: Effect.gen(function* () {
@@ -340,7 +343,7 @@ index d7202a50c..e6d586503 100644
        const result = yield* downloadAvailableUpdate(true);
        return {
          accepted: result.accepted,
-@@ -1592,11 +1798,24 @@ export const make = Effect.gen(function* () {
+@@ -1592,11 +1800,24 @@ export const make = Effect.gen(function* () {
          state: yield* Ref.get(updateStateRef),
        };
      }).pipe(Effect.withSpan("desktop.updates.download")),
@@ -369,10 +372,10 @@ index d7202a50c..e6d586503 100644
  });
 diff --git a/apps/desktop/src/updates/F3ReleaseCheck.test.ts b/apps/desktop/src/updates/F3ReleaseCheck.test.ts
 new file mode 100644
-index 000000000..8c4e74a81
+index 000000000..951705d71
 --- /dev/null
 +++ b/apps/desktop/src/updates/F3ReleaseCheck.test.ts
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,319 @@
 +import { assert, describe, it } from "@effect/vitest";
 +import * as Effect from "effect/Effect";
 +import { HttpClient, HttpClientResponse } from "effect/http";
@@ -474,7 +477,13 @@ index 000000000..8c4e74a81
 +      newestRelease: undefined,
 +      newestRunForUpstream: { conclusion: null, htmlUrl: "https://run" },
 +    });
-+    assert.equal(decideF3Update(running).kind, "follows");
++    assert.deepEqual(decideF3Update(running), {
++      kind: "follows",
++      upstreamVersion: "0.1.15",
++      url: "https://github.com/pingdotgg/t3code/releases/tag/v0.1.15",
++      building: true,
++      buildUrl: "https://run",
++    });
 +  });
 +
 +  it("says the build failed when the run for the newer T3 Code failed", () => {
@@ -486,6 +495,7 @@ index 000000000..8c4e74a81
 +      kind: "failed",
 +      upstreamVersion: "0.1.15",
 +      url: "https://run",
++      upstreamUrl: "https://github.com/pingdotgg/t3code/releases/tag/v0.1.15",
 +    });
 +  });
 +
@@ -687,10 +697,10 @@ index 000000000..8c4e74a81
 +});
 diff --git a/apps/desktop/src/updates/F3ReleaseCheck.ts b/apps/desktop/src/updates/F3ReleaseCheck.ts
 new file mode 100644
-index 000000000..04356b3b7
+index 000000000..100c8669b
 --- /dev/null
 +++ b/apps/desktop/src/updates/F3ReleaseCheck.ts
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,289 @@
 +/**
 + * F3 Code updates itself from its own releases: it reads the newest T3 Code release, the newest
 + * F3 Code release with its f3-release.json and the recent build runs. A release of the same T3
@@ -794,13 +804,22 @@ index 000000000..04356b3b7
 +    return { kind: "none" };
 +  }
 +  const upstreamVersion = newest.replace(/^v/, "");
++  const upstreamUrl = `https://github.com/${UPSTREAM_REPOSITORY}/releases/tag/${newest}`;
 +  if (input.newestRunForUpstream?.conclusion === "failure") {
-+    return { kind: "failed", upstreamVersion, url: input.newestRunForUpstream.htmlUrl };
++    return {
++      kind: "failed",
++      upstreamVersion,
++      url: input.newestRunForUpstream.htmlUrl,
++      upstreamUrl,
++    };
 +  }
++  const building =
++    input.newestRunForUpstream !== undefined && input.newestRunForUpstream.conclusion === null;
 +  return {
 +    kind: "follows",
 +    upstreamVersion,
-+    url: `https://github.com/${UPSTREAM_REPOSITORY}/releases/tag/${newest}`,
++    url: upstreamUrl,
++    ...(building ? { building: true, buildUrl: input.newestRunForUpstream.htmlUrl } : {}),
 +  };
 +}
 +
@@ -1503,7 +1522,7 @@ index 000000000..4d9a1e477
 +  return yield* Effect.sleep(POLL_INTERVAL).pipe(Effect.andThen(check), Effect.forever);
 +});
 diff --git a/apps/desktop/src/window/DesktopApplicationMenu.ts b/apps/desktop/src/window/DesktopApplicationMenu.ts
-index 272211a02..26f3b1d97 100644
+index 272211a02..e624f1577 100644
 --- a/apps/desktop/src/window/DesktopApplicationMenu.ts
 +++ b/apps/desktop/src/window/DesktopApplicationMenu.ts
 @@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
@@ -1530,7 +1549,7 @@ index 272211a02..26f3b1d97 100644
    const updateState = result.state;
  
    if (updateState.status === "up-to-date") {
-@@ -97,6 +99,42 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
+@@ -97,6 +99,53 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
        ),
        buttons: [m(msg("OK"))],
      });
@@ -1539,15 +1558,26 @@ index 272211a02..26f3b1d97 100644
 +    (updateState.f3Update?.kind === "follows" || updateState.f3Update?.kind === "failed")
 +  ) {
 +    // F3 Code: T3 Code has a newer version, and its F3 Code build is not there yet or failed.
-+    const failed = updateState.f3Update.kind === "failed";
++    const update = updateState.f3Update;
++    const failed = update.kind === "failed";
++    const building = update.kind === "follows" && update.building === true;
 +    const { response } = yield* electronDialog.showMessageBox({
 +      type: failed ? "warning" : "info",
-+      title: "T3 Code update",
++      title: "F3 Code update",
 +      message: failed
-+        ? `T3 Code ${updateState.f3Update.upstreamVersion} is out, F3 Code build failed.`
-+        : `T3 Code ${updateState.f3Update.upstreamVersion} is out, F3 Code follows.`,
-+      detail: `You're running F3 Code ${updateState.currentVersion}.`,
-+      buttons: [failed ? "Show the build" : "Release notes", "Later"],
++        ? `F3 Code ${update.upstreamVersion} build failed`
++        : building
++          ? `Building F3 Code ${update.upstreamVersion}`
++          : `Waiting for F3 Code ${update.upstreamVersion}`,
++      detail: failed
++        ? `T3 Code ${update.upstreamVersion} is out, but the F3 Code build failed. Nothing to download yet. You're running F3 Code ${updateState.currentVersion}.`
++        : building
++          ? `T3 Code ${update.upstreamVersion} is out and F3 Code is building on GitHub Actions. Nothing to download yet. You're running F3 Code ${updateState.currentVersion}.`
++          : `T3 Code ${update.upstreamVersion} is out, but F3 Code has no build for it yet. Nothing to download yet. You're running F3 Code ${updateState.currentVersion}.`,
++      buttons: [
++        failed ? "View failed build" : building ? "View F3 Code build" : "T3 Code release notes", // F3 Code: keep T3 Code
++        "Close",
++      ],
 +      defaultId: 0,
 +      cancelId: 1,
 +    });
@@ -1573,7 +1603,7 @@ index 272211a02..26f3b1d97 100644
    } else if (updateState.status === "available") {
      const { response } = yield* electronDialog.showMessageBox({
        type: "info",
-@@ -150,13 +188,16 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
+@@ -150,13 +199,16 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
        buttons: [m(msg("OK"))],
      });
    }
@@ -1591,7 +1621,7 @@ index 272211a02..26f3b1d97 100644
      yield* logUpdaterInfo("manual update check requested, but updates are disabled", {
        disabledReason: disabledReason.value,
      });
-@@ -173,7 +214,7 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
+@@ -173,7 +225,7 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
    // Opening a window before backend confirmation can strand it on failed auth bootstrap.
    const desktopWindow = yield* DesktopWindow.DesktopWindow;
    yield* desktopWindow.activate;
@@ -1601,19 +1631,23 @@ index 272211a02..26f3b1d97 100644
  
  /** @public */
 diff --git a/apps/web/src/components/desktopUpdate.logic.test.ts b/apps/web/src/components/desktopUpdate.logic.test.ts
-index d30378a60..cdf9ea409 100644
+index d30378a60..8173f15ba 100644
 --- a/apps/web/src/components/desktopUpdate.logic.test.ts
 +++ b/apps/web/src/components/desktopUpdate.logic.test.ts
-@@ -4,6 +4,8 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
+@@ -4,7 +4,12 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
  import {
    getDesktopUpdateButtonTooltip,
    getDesktopUpdateActionError,
 +  getDesktopUpdateDownloadedVersion,
++  getF3UpdateDetail,
 +  getF3UpdateLink,
++  getF3UpdateLinks,
    installDesktopUpdate,
++  isF3PendingUpdate,
    resolveDesktopUpdateButtonAction,
  } from "./desktopUpdate.logic";
-@@ -90,3 +92,55 @@ describe("desktop update button state", () => {
+ 
+@@ -90,3 +95,102 @@ describe("desktop update button state", () => {
      expect(resolveDesktopUpdateButtonAction(state)).toBe("download");
    });
  });
@@ -1632,9 +1666,11 @@ index d30378a60..cdf9ea409 100644
 +  it("says a new F3 Code build is ready, or only an update when only the patches changed", () => {
 +    const state = { ...baseState, status: "available" as const, f3Update: ready };
 +    expect(getDesktopUpdateButtonTooltip(state)).toBe("F3 Code 0.1.15 is ready");
++    expect(getF3UpdateDetail(state)).toBe("Click to download and install.");
 +    expect(
 +      getDesktopUpdateButtonTooltip({ ...state, f3Update: { ...ready, patchesOnly: true } }),
-+    ).toBe("F3 Code update ready");
++    ).toBe("F3 Code update is ready");
++    expect(isF3PendingUpdate(state)).toBe(false);
 +    expect(resolveDesktopUpdateButtonAction(state)).toBe("download");
 +  });
 +
@@ -1646,38 +1682,96 @@ index d30378a60..cdf9ea409 100644
 +      f3Update: ready,
 +    };
 +    expect(getDesktopUpdateButtonTooltip(state)).toBe("Restart to update");
++    expect(getF3UpdateDetail(state)).toBe("Click to restart and install F3 Code 0.1.15.");
 +    expect(resolveDesktopUpdateButtonAction(state)).toBe("install");
 +  });
 +
-+  it("says F3 Code follows or failed when T3 Code is newer", () => {
-+    const follows = {
++  it("explains waiting, building and failed states without offering a download", () => {
++    const waiting = {
 +      ...baseState,
 +      status: "available" as const,
 +      availableVersion: "0.1.15",
 +      f3Update: { kind: "follows" as const, upstreamVersion: "0.1.15", url: "https://t3" },
 +    };
-+    expect(getDesktopUpdateButtonTooltip(follows)).toBe("T3 Code 0.1.15 is out, F3 Code follows");
-+    expect(getDesktopUpdateDownloadedVersion(follows)).toBeNull();
-+    const failed = {
-+      ...follows,
-+      f3Update: { kind: "failed" as const, upstreamVersion: "0.1.15", url: "https://run" },
-+    };
-+    expect(getDesktopUpdateButtonTooltip(failed)).toBe(
-+      "T3 Code 0.1.15 is out, F3 Code build failed",
++    expect(getDesktopUpdateButtonTooltip(waiting)).toBe("Waiting for F3 Code 0.1.15");
++    expect(getF3UpdateDetail(waiting)).toBe(
++      "T3 Code 0.1.15 is out, but F3 Code has no build for it yet. Nothing to download yet.",
 +    );
++    expect(isF3PendingUpdate(waiting)).toBe(true);
++    expect(resolveDesktopUpdateButtonAction(waiting)).toBe("none");
++    expect(getDesktopUpdateDownloadedVersion(waiting)).toBeNull();
++    expect(getF3UpdateLinks(waiting)).toEqual([
++      {
++        label: "F3 Code builds on GitHub",
++        url: "https://github.com/frankhommers/f3code/actions",
++      },
++      { label: "T3 Code 0.1.15 release notes", url: "https://t3" },
++    ]);
++
++    const building = {
++      ...waiting,
++      f3Update: {
++        kind: "follows" as const,
++        upstreamVersion: "0.1.15",
++        url: "https://t3",
++        building: true,
++        buildUrl: "https://run",
++      },
++    };
++    expect(getDesktopUpdateButtonTooltip(building)).toBe("Building F3 Code 0.1.15");
++    expect(getF3UpdateDetail(building)).toBe(
++      "T3 Code 0.1.15 is out and F3 Code is building on GitHub Actions. Nothing to download yet.",
++    );
++    expect(getF3UpdateLink(building)).toBe("https://run");
++    expect(getF3UpdateLinks(building)).toEqual([
++      { label: "View F3 Code build progress", url: "https://run" },
++      { label: "T3 Code 0.1.15 release notes", url: "https://t3" },
++    ]);
++
++    const failed = {
++      ...waiting,
++      f3Update: {
++        kind: "failed" as const,
++        upstreamVersion: "0.1.15",
++        url: "https://run",
++        upstreamUrl: "https://t3",
++      },
++    };
++    expect(getDesktopUpdateButtonTooltip(failed)).toBe("F3 Code 0.1.15 build failed");
++    expect(getF3UpdateDetail(failed)).toBe(
++      "T3 Code 0.1.15 is out, but the F3 Code build failed. Patches may need to be updated.",
++    );
++    expect(resolveDesktopUpdateButtonAction(failed)).toBe("none");
 +    expect(getF3UpdateLink(failed)).toBe("https://run");
++    expect(getF3UpdateLinks(failed)).toEqual([
++      { label: "View failed F3 Code build", url: "https://run" },
++      { label: "T3 Code 0.1.15 release notes", url: "https://t3" },
++    ]);
 +    expect(getF3UpdateLink({ ...baseState, status: "available", f3Update: ready })).toBeNull();
 +  });
 +});
 diff --git a/apps/web/src/components/desktopUpdate.logic.ts b/apps/web/src/components/desktopUpdate.logic.ts
-index ad7a5432b..50139f3d6 100644
+index ad7a5432b..2ce126477 100644
 --- a/apps/web/src/components/desktopUpdate.logic.ts
 +++ b/apps/web/src/components/desktopUpdate.logic.ts
-@@ -31,8 +31,36 @@ function desktopReleaseRepositoryUrl(repository: string | undefined): string {
+@@ -31,8 +31,125 @@ function desktopReleaseRepositoryUrl(repository: string | undefined): string {
    return `https://github.com/${releaseRepository}/releases`;
  }
  
-+/** F3 Code: what the pill says about F3 Code's own builds, or null when it has nothing to say. */
++const F3_ACTIONS_URL = "https://github.com/frankhommers/f3code/actions";
++
++export interface F3UpdateLinkItem {
++  readonly label: string;
++  readonly url: string;
++}
++
++/** F3 Code: a newer T3 Code exists, but there is no downloadable F3 Code build yet. */
++export function isF3PendingUpdate(state: DesktopUpdateState | null): boolean {
++  const kind = state?.f3Update?.kind;
++  return kind === "follows" || kind === "failed";
++}
++
++/** F3 Code: short title for the sidebar update button and status card, or null when nothing to say. */
 +export function getF3UpdateText(
 +  state: DesktopUpdateState,
 +  resolve: MessageResolver = m,
@@ -1685,32 +1779,119 @@ index ad7a5432b..50139f3d6 100644
 +  const update = state.f3Update;
 +  if (update === undefined || update.kind === "none") return null;
 +  const version = update.upstreamVersion;
-+  if (update.kind === "follows")
-+    return resolve(msg`T3 Code ${{ version }} is out, F3 Code follows`);
++  if (update.kind === "follows") {
++    return update.building
++      ? resolve(msg`Building F3 Code ${{ version }}`)
++      : resolve(msg`Waiting for F3 Code ${{ version }}`);
++  }
 +  if (update.kind === "failed") {
-+    return resolve(msg`T3 Code ${{ version }} is out, F3 Code build failed`);
++    return resolve(msg`F3 Code ${{ version }} build failed`);
 +  }
 +  if (state.status === "downloaded") return resolve(msg("Restart to update"));
 +  if (state.status !== "available") return null;
 +  return update.patchesOnly
-+    ? resolve(msg("F3 Code update ready"))
++    ? resolve(msg("F3 Code update is ready"))
 +    : resolve(msg`F3 Code ${{ version }} is ready`);
 +}
 +
-+/** F3 Code: the page a click opens instead of downloading (T3 release notes or the failed run). */
++/** F3 Code: plain-language detail explaining what is happening and what clicking will do. */
++export function getF3UpdateDetail(
++  state: DesktopUpdateState,
++  resolve: MessageResolver = m,
++): string | null {
++  const update = state.f3Update;
++  if (update === undefined || update.kind === "none") return null;
++  const version = update.upstreamVersion;
++  if (update.kind === "follows") {
++    return update.building
++      ? resolve(
++          msg`T3 Code ${{ version }} is out and F3 Code is building on GitHub Actions. Nothing to download yet.`,
++        )
++      : resolve(
++          msg`T3 Code ${{ version }} is out, but F3 Code has no build for it yet. Nothing to download yet.`,
++        );
++  }
++  if (update.kind === "failed") {
++    return resolve(
++      msg`T3 Code ${{ version }} is out, but the F3 Code build failed. Patches may need to be updated.`,
++    );
++  }
++  if (state.status === "downloaded") {
++    return update.patchesOnly
++      ? resolve(msg("Click to restart and install."))
++      : resolve(msg`Click to restart and install F3 Code ${{ version }}.`);
++  }
++  if (state.status === "available") {
++    return resolve(msg("Click to download and install."));
++  }
++  return null;
++}
++
++/** F3 Code: explicit GitHub links shown in the status popover for pending or failed builds. */
++export function getF3UpdateLinks(
++  state: DesktopUpdateState,
++  resolve: MessageResolver = m,
++): ReadonlyArray<F3UpdateLinkItem> {
++  const update = state.f3Update;
++  if (update === undefined) return [];
++  if (update.kind === "failed") {
++    return [
++      { label: resolve(msg("View failed F3 Code build")), url: update.url },
++      ...(update.upstreamUrl
++        ? [
++            {
++              // F3 Code: keep T3 Code in upstream link label
++              label: resolve(msg`T3 Code ${{ version: update.upstreamVersion }} release notes`), // F3 Code
++              url: update.upstreamUrl,
++            },
++          ]
++        : []),
++    ];
++  }
++  if (update.kind === "follows") {
++    return [
++      {
++        label: update.building
++          ? resolve(msg("View F3 Code build progress"))
++          : resolve(msg("F3 Code builds on GitHub")),
++        url: update.buildUrl ?? F3_ACTIONS_URL,
++      },
++      {
++        label: resolve(msg`T3 Code ${{ version: update.upstreamVersion }} release notes`), // F3 Code
++        url: update.url,
++      },
++    ];
++  }
++  return [];
++}
++
++/** F3 Code: primary external page for pending/failed builds (used by tests and fallbacks). */
 +export function getF3UpdateLink(state: DesktopUpdateState): string | null {
 +  const update = state.f3Update;
-+  return update?.kind === "follows" || update?.kind === "failed" ? update.url : null;
++  if (update?.kind === "failed") return update.url;
++  if (update?.kind === "follows") return update.buildUrl ?? update.url;
++  return null;
 +}
 +
  /** The download RPC can beat the updater's downloadedVersion event; fall back to the requested version. */
  export function getDesktopUpdateDownloadedVersion(state: DesktopUpdateState): string | null {
 +  // F3 Code: a newer T3 Code without an F3 Code build is not an update this app can download.
-+  if (getF3UpdateLink(state) !== null) return null;
++  if (isF3PendingUpdate(state)) return null;
    return state.downloadedVersion ?? state.availableVersion;
  }
  
-@@ -115,6 +143,8 @@ export function getDesktopUpdateButtonTooltip(
+@@ -54,6 +171,10 @@ export function getDesktopUpdateReleaseHistoryUrl(
+ export function resolveDesktopUpdateButtonAction(
+   state: DesktopUpdateState,
+ ): DesktopUpdateButtonAction {
++  // F3 Code: pending/failed builds cannot be downloaded yet; clicking re-checks instead.
++  if (isF3PendingUpdate(state)) {
++    return "none";
++  }
+   if (
+     state.downloadedVersion &&
+     (state.status === "downloaded" ||
+@@ -115,6 +236,8 @@ export function getDesktopUpdateButtonTooltip(
    state: DesktopUpdateState,
    resolve: MessageResolver = m,
  ): string {
@@ -1719,7 +1900,7 @@ index ad7a5432b..50139f3d6 100644
    if (
      state.notAppliedVersion !== undefined &&
      (state.status === "available" || state.status === "downloaded") &&
-@@ -194,6 +224,9 @@ export function getDesktopUpdateCardTitle(
+@@ -194,6 +317,9 @@ export function getDesktopUpdateCardTitle(
    state: DesktopUpdateState,
    resolve: MessageResolver = m,
  ): string {
@@ -1729,20 +1910,200 @@ index ad7a5432b..50139f3d6 100644
    if (
      state.errorContext === null &&
      state.notAppliedVersion !== getDesktopUpdateDownloadedVersion(state)
+diff --git a/apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx b/apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx
+index 35a6f7806..7d508492e 100644
+--- a/apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx
++++ b/apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx
+@@ -1,5 +1,12 @@
+ import { RefreshIcon } from "~/components/ui/refresh-icon";
+-import { CheckIcon, CircleArrowUpIcon, DownloadIcon, RotateCwIcon } from "lucide-react";
++import {
++  CheckIcon,
++  CircleArrowUpIcon,
++  ClockIcon,
++  DownloadIcon,
++  RotateCwIcon,
++  TriangleAlertIcon,
++} from "lucide-react";
+ import type { AnimationEventHandler } from "react";
+ 
+ const DOWNLOAD_PROGRESS_RADIUS = 14;
+@@ -8,6 +15,8 @@ const DOWNLOAD_PROGRESS_CIRCUMFERENCE = 2 * Math.PI * DOWNLOAD_PROGRESS_RADIUS;
+ export type DesktopUpdateStatusIconState =
+   | "idle"
+   | "checking"
++  | "waiting"
++  | "failed"
+   | "available"
+   | "downloading"
+   | "downloaded"
+@@ -40,6 +49,18 @@ export function shouldContinueDesktopUpdateCheckAnimation({
+   return isChecking && !prefersReducedMotion;
+ }
+ 
++function DesktopUpdateWaitingIcon() {
++  return (
++    <span className="relative grid size-4 place-items-center">
++      <ClockIcon className="size-4" />
++      <span
++        aria-hidden="true"
++        className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-current ring-2 ring-sidebar-control-surface"
++      />
++    </span>
++  );
++}
++
+ function DesktopUpdateAvailableIcon() {
+   return (
+     <span className="relative grid size-4 place-items-center">
+@@ -114,6 +135,8 @@ export function DesktopUpdateStatusIcon({
+   readonly onCheckAnimationIteration?: AnimationEventHandler<SVGSVGElement>;
+   readonly status: DesktopUpdateStatusIconState;
+ }) {
++  if (status === "waiting") return <DesktopUpdateWaitingIcon />;
++  if (status === "failed") return <TriangleAlertIcon className="size-4 text-warning" />;
+   if (status === "available") return <DesktopUpdateAvailableIcon />;
+   if (status === "downloading") {
+     return <DesktopUpdateDownloadingIcon percent={downloadPercent ?? null} />;
 diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-index bf95ddc24..9d019dae7 100644
+index bf95ddc24..f72339592 100644
 --- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
 +++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-@@ -22,6 +22,8 @@ import {
+@@ -1,7 +1,7 @@
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
+ import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
+-import { TriangleAlertIcon } from "lucide-react";
++import { ExternalLinkIcon, TriangleAlertIcon } from "lucide-react";
+ import { msg, T, useGT, useMessages } from "gt-react";
+ import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
+ import { flushSync } from "react-dom";
+@@ -22,6 +22,10 @@ import {
    getDesktopUpdateDisabledReason,
    getDesktopUpdateDownloadedVersion,
    getDesktopUpdateIdleTooltip,
-+  getF3UpdateLink,
++  getF3UpdateDetail,
++  getF3UpdateLinks,
 +  getF3UpdateText,
++  isF3PendingUpdate,
    getDesktopUpdateInstallConfirmationMessage,
    installDesktopUpdate,
    isDesktopUpdateButtonDisabled,
-@@ -242,7 +244,9 @@ function SidebarUpdateControl() {
+@@ -29,7 +33,10 @@ import {
+   shouldShowArm64IntelBuildWarning,
+   shouldToastDesktopUpdateActionResult,
+ } from "../desktopUpdate.logic";
+-import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
++import {
++  openDesktopUpdateReleaseNotes,
++  showDesktopUpdateDownloadedToast,
++} from "../desktopUpdate.toast";
+ import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
+ import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+ import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
+@@ -83,18 +90,21 @@ function openSidebarUpdateReleaseNotesPopoverOnForwardTab(
+ 
+ function resolveSidebarUpdatePresentation({
+   action,
++  f3Pending,
+   showsEverything,
+   run,
+   isDownloading,
+   showCheckIcon,
+ }: {
+   readonly action: ReturnType<typeof resolveDesktopUpdateButtonAction>;
++  readonly f3Pending: "waiting" | "failed" | null;
+   readonly showsEverything: boolean;
+   readonly run: UpdateEverythingRun | null;
+   readonly isDownloading: boolean;
+   readonly showCheckIcon: boolean;
+ }) {
+-  const showUpdateDetails = action !== "none" || showsEverything || run !== null || isDownloading;
++  const showUpdateDetails =
++    action !== "none" || f3Pending !== null || showsEverything || run !== null || isDownloading;
+   const iconStatus: DesktopUpdateStatusIconState = showCheckIcon
+     ? "checking"
+     : isDownloading
+@@ -105,11 +115,13 @@ function resolveSidebarUpdatePresentation({
+           : "everything"
+         : showsEverything
+           ? "everything"
+-          : action === "install"
+-            ? "downloaded"
+-            : action === "download"
+-              ? "available"
+-              : "idle";
++          : f3Pending !== null
++            ? f3Pending
++            : action === "install"
++              ? "downloaded"
++              : action === "download"
++                ? "available"
++                : "idle";
+ 
+   return {
+     iconStatus,
+@@ -118,6 +130,48 @@ function resolveSidebarUpdatePresentation({
+   } as const;
+ }
+ 
++function SidebarF3UpdateStatus({
++  shell,
++  state,
++}: {
++  readonly shell: Pick<DesktopBridge, "openExternal"> | undefined;
++  readonly state: DesktopUpdateState;
++}) {
++  const gt = useGT();
++  const messages = useMessages();
++  const title = getF3UpdateText(state, messages);
++  const detail = getF3UpdateDetail(state, messages);
++  const links = getF3UpdateLinks(state, messages);
++
++  return (
++    <div className="flex max-w-[min(22rem,calc(100vw-2rem))] flex-col gap-2 px-1 py-0.5 text-left text-pretty">
++      {title ? <div className="text-sm leading-5 font-medium">{title}</div> : null}
++      {detail ? <p className="text-xs leading-5 text-muted-foreground">{detail}</p> : null}
++      {links.length > 0 ? (
++        <div className="flex flex-col items-start gap-1 pt-0.5">
++          {links.map((link) => (
++            <a
++              key={link.url}
++              className="inline-flex items-center gap-1 rounded-sm text-xs leading-5 text-muted-foreground underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
++              href={link.url}
++              onClick={(event) => {
++                event.preventDefault();
++                void openDesktopUpdateReleaseNotes(shell, link.url);
++              }}
++            >
++              {link.label}
++              <ExternalLinkIcon aria-hidden className="size-3 shrink-0" strokeWidth={2} />
++            </a>
++          ))}
++        </div>
++      ) : null}
++      <div className="border-t border-border/60 pt-1.5 text-2xs leading-4 text-muted-foreground">
++        {gt`Click the button to check again.`}
++      </div>
++    </div>
++  );
++}
++
+ export function SidebarUpdateArchitectureWarning() {
+   return isElectron ? <SidebarUpdateArchitectureWarningContent /> : null;
+ }
+@@ -237,12 +291,20 @@ function SidebarUpdateControl() {
+   }
+ 
+   const action = state ? resolveDesktopUpdateButtonAction(state) : "none";
++  const f3Pending: "waiting" | "failed" | null =
++    state?.f3Update?.kind === "failed"
++      ? "failed"
++      : state?.f3Update?.kind === "follows"
++        ? "waiting"
++        : null;
+   const isDownloading = state?.status === "downloading";
+   const localUpdateVersion =
      state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
    const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
    const checkProviderUpdates = useCheckProviderUpdates();
@@ -1753,25 +2114,86 @@ index bf95ddc24..9d019dae7 100644
    // A local update alone still confirms through the dialog when it would leave servers behind.
    const confirmsEverything =
      runsEverything ||
-@@ -319,6 +323,13 @@ function SidebarUpdateControl() {
-     if (!bridge || !state) return;
-     setIsActionPending(true);
+@@ -258,6 +320,7 @@ function SidebarUpdateControl() {
+   });
+   const { iconStatus, showUpdateDetails, showUpdateIconState } = resolveSidebarUpdatePresentation({
+     action,
++    f3Pending,
+     showsEverything: runsEverything,
+     run,
+     isDownloading,
+@@ -267,6 +330,10 @@ function SidebarUpdateControl() {
+     !showUpdateDetails && !showCheckIcon
+       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
+       : null;
++  const f3TooltipDetail =
++    !runsEverything && showUpdateDetails && !showCheckIcon && state && !isF3PendingUpdate(state)
++      ? getF3UpdateDetail(state, messages)
++      : null;
+   const tooltip = runsEverything
+     ? everything.summary
+     : showUpdateDetails
+@@ -280,12 +347,17 @@ function SidebarUpdateControl() {
+     ? true
+     : runsEverything
+       ? false
+-      : showUpdateDetails
+-        ? isDesktopUpdateButtonDisabled(state)
+-        : !canCheckForUpdate(state);
++      : f3Pending !== null
++        ? !canCheckForUpdate(state)
++        : showUpdateDetails
++          ? isDesktopUpdateButtonDisabled(state)
++          : !canCheckForUpdate(state);
+   const isInteractionDisabled = disabled || isActionPending || isRunningEverything;
++  const showF3StatusPopover =
++    !isRunningEverything && !showCheckIcon && f3Pending !== null && state !== null;
+   const showReleaseNotesPopover =
+-    !isRunningEverything && shouldUseSidebarUpdateReleaseNotesPopover(showUpdateDetails, state);
++    showF3StatusPopover ||
++    (!isRunningEverything && shouldUseSidebarUpdateReleaseNotesPopover(showUpdateDetails, state));
  
-+    // F3 Code: without an F3 Code build to download, open the T3 release notes or the failed run.
-+    const f3Link = getF3UpdateLink(state);
-+    if (f3Link !== null) {
-+      void bridge.openExternal(f3Link).finally(() => setIsActionPending(false));
-+      return;
-+    }
-+
-     if (action === "download") {
-       void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() =>
-         setIsActionPending(false),
+   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
+   const [releaseNotesTriggerFocusVisible, setReleaseNotesTriggerFocusVisible] = useState(false);
+@@ -586,6 +658,11 @@ function SidebarUpdateControl() {
+                       <div className="font-medium">{idleTooltip.title}</div>
+                       <div className="text-muted-foreground">{idleTooltip.detail}</div>
+                     </div>
++                  ) : f3TooltipDetail ? (
++                    <div className="text-left">
++                      <div className="font-medium">{tooltip}</div>
++                      <div className="text-muted-foreground">{f3TooltipDetail}</div>
++                    </div>
+                   ) : (
+                     <span className="whitespace-pre-line">{tooltip}</span>
+                   )}
+@@ -595,7 +672,7 @@ function SidebarUpdateControl() {
+             {showReleaseNotesPopover && state ? (
+               <PopoverPopup
+                 align="center"
+-                aria-label={gt`Update release notes`}
++                aria-label={showF3StatusPopover ? gt`Update status` : gt`Update release notes`}
+                 initialFocus={false}
+                 onKeyDownCapture={(event) => {
+                   if (
+@@ -609,7 +686,11 @@ function SidebarUpdateControl() {
+                 side="top"
+                 tooltipStyle
+               >
+-                <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
++                {showF3StatusPopover ? (
++                  <SidebarF3UpdateStatus shell={window.desktopBridge} state={state} />
++                ) : (
++                  <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
++                )}
+               </PopoverPopup>
+             ) : null}
+           </Popover>
 diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
-index 8a612b69f..426f8a906 100644
+index 8a612b69f..2014017f7 100644
 --- a/packages/contracts/src/ipc.ts
 +++ b/packages/contracts/src/ipc.ts
-@@ -299,8 +299,27 @@ export interface DesktopUpdateState {
+@@ -299,8 +299,41 @@ export interface DesktopUpdateState {
    channelBlockedByPolicy?: true;
    /** The check failed only because this build's track differs from the saved `channel`. */
    trackMismatch?: { readonly buildChannel: DesktopUpdateChannel };
@@ -1792,14 +2214,28 @@ index 8a612b69f..426f8a906 100644
 +      readonly asset: { readonly url: string; readonly name: string; readonly sha256: string };
 +      readonly releaseUrl: string;
 +    }
-+  | { readonly kind: "follows"; readonly upstreamVersion: string; readonly url: string }
-+  | { readonly kind: "failed"; readonly upstreamVersion: string; readonly url: string }
++  | {
++      readonly kind: "follows";
++      readonly upstreamVersion: string;
++      readonly url: string;
++      /** True while a GitHub Actions build run for this T3 Code release is in progress. */
++      readonly building?: boolean;
++      /** URL of the running F3 Code build, when one is in progress. */
++      readonly buildUrl?: string;
++    }
++  | {
++      readonly kind: "failed";
++      readonly upstreamVersion: string;
++      readonly url: string;
++      /** T3 Code release page on GitHub, alongside the failed F3 Code build run in `url`. */
++      readonly upstreamUrl?: string;
++    }
 +  | { readonly kind: "none" };
 +
  export interface DesktopUpdateReleaseNote {
    version: string;
    items: ReadonlyArray<string>;
-@@ -344,6 +363,24 @@ export const DesktopUpdateStateSchema = Schema.Struct({
+@@ -344,6 +377,32 @@ export const DesktopUpdateStateSchema = Schema.Struct({
    notAppliedVersion: Schema.optionalKey(Schema.String),
    channelBlockedByPolicy: Schema.optionalKey(Schema.Literal(true)),
    trackMismatch: Schema.optionalKey(Schema.Struct({ buildChannel: DesktopUpdateChannelSchema })),
@@ -1814,9 +2250,17 @@ index 8a612b69f..426f8a906 100644
 +        releaseUrl: Schema.String,
 +      }),
 +      Schema.Struct({
-+        kind: Schema.Literals(["follows", "failed"]),
++        kind: Schema.Literal("follows"),
 +        upstreamVersion: Schema.String,
 +        url: Schema.String,
++        building: Schema.optionalKey(Schema.Boolean),
++        buildUrl: Schema.optionalKey(Schema.String),
++      }),
++      Schema.Struct({
++        kind: Schema.Literal("failed"),
++        upstreamVersion: Schema.String,
++        url: Schema.String,
++        upstreamUrl: Schema.optionalKey(Schema.String),
 +      }),
 +      Schema.Struct({ kind: Schema.Literal("none") }),
 +    ]),
