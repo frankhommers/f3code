@@ -1,0 +1,2516 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frank Hommers <frank.hommers@initialize.nl>
+Date: Sat, 12 Dec 2026 19:25:36 +0100
+Subject: [PATCH] feat(desktop): add local notification hooks for HTTP and
+ shell actions
+
+Runs user-configured HTTP requests (GET/POST) or local shell commands
+from the desktop app whenever a thread notification fires in any
+connected environment (local or linked remote).
+
+Hooks are stored in a dedicated notification-hooks.json file in the
+desktop state directory so switching between F3 Code and T3 Code never
+drops them. Settings > General > Notifications adds a desktop-only
+Notification hooks section with per-event filtering, focus/viewing
+conditions, duplicate, inline test, and last execution status.
+---
+ apps/desktop/src/ipc/DesktopIpcHandlers.ts    |   2 +
+ apps/desktop/src/ipc/channels.ts              |   5 +
+ .../src/ipc/methods/notificationHooks.test.ts | 136 ++++
+ .../src/ipc/methods/notificationHooks.ts      | 214 ++++++
+ .../methods/notificationHooksRunner.test.ts   | 244 +++++++
+ .../ipc/methods/notificationHooksRunner.ts    | 341 +++++++++
+ apps/desktop/src/preload.ts                   |  17 +
+ .../ThreadNotificationCoordinator.tsx         |  66 +-
+ .../NotificationHooksSettings.logic.test.ts   | 127 ++++
+ .../NotificationHooksSettings.logic.ts        | 234 ++++++
+ .../settings/NotificationHooksSettings.tsx    | 666 ++++++++++++++++++
+ .../components/settings/SettingsPanels.tsx    |   2 +
+ .../src/components/settings/settingsSearch.ts |   9 +
+ apps/web/src/notificationHooksStore.ts        | 112 +++
+ packages/contracts/src/index.ts               |   1 +
+ packages/contracts/src/ipc.ts                 |  13 +
+ packages/contracts/src/notificationHooks.ts   |  88 +++
+ 17 files changed, 2275 insertions(+), 2 deletions(-)
+ create mode 100644 apps/desktop/src/ipc/methods/notificationHooks.test.ts
+ create mode 100644 apps/desktop/src/ipc/methods/notificationHooks.ts
+ create mode 100644 apps/desktop/src/ipc/methods/notificationHooksRunner.test.ts
+ create mode 100644 apps/desktop/src/ipc/methods/notificationHooksRunner.ts
+ create mode 100644 apps/web/src/components/settings/NotificationHooksSettings.logic.test.ts
+ create mode 100644 apps/web/src/components/settings/NotificationHooksSettings.logic.ts
+ create mode 100644 apps/web/src/components/settings/NotificationHooksSettings.tsx
+ create mode 100644 apps/web/src/notificationHooksStore.ts
+ create mode 100644 packages/contracts/src/notificationHooks.ts
+
+diff --git a/apps/desktop/src/ipc/DesktopIpcHandlers.ts b/apps/desktop/src/ipc/DesktopIpcHandlers.ts
+index b70247085..2fa47a045 100644
+--- a/apps/desktop/src/ipc/DesktopIpcHandlers.ts
++++ b/apps/desktop/src/ipc/DesktopIpcHandlers.ts
+@@ -9,6 +9,7 @@ import {
+ } from "./methods/appleSpeech.ts";
+ import * as DesktopIpc from "./DesktopIpc.ts";
+ import { installNotificationBadge } from "./methods/notificationBadge.ts";
++import { installNotificationHooks } from "./methods/notificationHooks.ts";
+ import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
+ import { getConnectionCatalog, setConnectionCatalog } from "./methods/connectionCatalog.ts";
+ import {
+@@ -104,6 +105,7 @@ import {
+ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
+   const ipc = yield* DesktopIpc.DesktopIpc;
+   yield* installNotificationBadge();
++  yield* installNotificationHooks();
+   yield* PreviewIpc.installPreviewEventForwarding();
+ 
+   yield* ipc.handle(AppActivationIpc.setReady);
+diff --git a/apps/desktop/src/ipc/channels.ts b/apps/desktop/src/ipc/channels.ts
+index a6834c186..b40913516 100644
+--- a/apps/desktop/src/ipc/channels.ts
++++ b/apps/desktop/src/ipc/channels.ts
+@@ -1,6 +1,11 @@
+ export const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
+ export const TO_LOCAL_BACKEND_PATH_CHANNEL = "desktop:to-local-backend-path";
+ export const SET_NOTIFICATION_BADGE_CHANNEL = "desktop:set-notification-badge";
++export const GET_NOTIFICATION_HOOKS_CHANNEL = "desktop:get-notification-hooks";
++export const SAVE_NOTIFICATION_HOOKS_CHANNEL = "desktop:save-notification-hooks";
++export const FIRE_NOTIFICATION_HOOKS_CHANNEL = "desktop:fire-notification-hooks";
++export const TEST_NOTIFICATION_HOOK_CHANNEL = "desktop:test-notification-hook";
++export const NOTIFICATION_HOOKS_CHANGED_CHANNEL = "desktop:notification-hooks-changed";
+ export const PICK_PROJECT_FAVICON_CHANNEL = "desktop:pick-project-favicon";
+ export const PICK_THEME_FILES_CHANNEL = "desktop:pick-theme-files";
+ export const SET_THEME_CHANNEL = "desktop:set-theme";
+diff --git a/apps/desktop/src/ipc/methods/notificationHooks.test.ts b/apps/desktop/src/ipc/methods/notificationHooks.test.ts
+new file mode 100644
+index 000000000..ce32dd4c6
+--- /dev/null
++++ b/apps/desktop/src/ipc/methods/notificationHooks.test.ts
+@@ -0,0 +1,136 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import type {
++  NotificationHook,
++  NotificationHookFirePayload,
++  NotificationHooksState,
++} from "@t3tools/contracts";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++import { it } from "@effect/vitest";
++import { expect, vi } from "vite-plus/test";
++
++import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
++import * as DesktopIpc from "../DesktopIpc.ts";
++import {
++  FIRE_NOTIFICATION_HOOKS_CHANNEL,
++  GET_NOTIFICATION_HOOKS_CHANNEL,
++  SAVE_NOTIFICATION_HOOKS_CHANNEL,
++  TEST_NOTIFICATION_HOOK_CHANNEL,
++} from "../channels.ts";
++import { installNotificationHooks } from "./notificationHooks.ts";
++
++const sampleHook: NotificationHook = {
++  id: "notify-done",
++  name: "Notify completed",
++  enabled: true,
++  events: ["completion"],
++  when: "not-viewing",
++  action: {
++    type: "http",
++    method: "GET",
++    url: "http://127.0.0.1:8080/notify/completed",
++  },
++};
++
++const samplePayload: NotificationHookFirePayload = {
++  event: "completion",
++  title: "Thread completed",
++  threadId: "t-1",
++  threadTitle: "Ship feature",
++  environmentId: "env-1",
++  environmentName: "Local",
++  projectId: "p-1",
++  projectName: "f3code",
++  isWindowFocused: false,
++  isViewingThread: false,
++  occurredAt: "2026-12-12T18:00:00.000Z",
++};
++
++it.live("persists, tests, fires, and broadcasts notification hooks via IPC", () =>
++  Effect.gen(function* () {
++    const fileSystem = yield* FileSystem.FileSystem;
++    const path = yield* Path.Path;
++    const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "f3-notification-hooks-" });
++    const handlers = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
++    const broadcasts: Array<NotificationHooksState> = [];
++    const secondFetchDone = yield* Deferred.make<void>();
++    const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => {
++      if (fetchMock.mock.calls.length >= 2) {
++        Deferred.doneUnsafe(secondFetchDone, Exit.void);
++      }
++      return new Response("ok", { status: 200 });
++    });
++
++    yield* Effect.scoped(
++      Effect.gen(function* () {
++        yield* installNotificationHooks({
++          fetchImpl: fetchMock as unknown as typeof fetch,
++          onBroadcast: (state) => {
++            broadcasts.push(state);
++          },
++        });
++
++        const getHandler = handlers.get(GET_NOTIFICATION_HOOKS_CHANNEL)!;
++        const saveHandler = handlers.get(SAVE_NOTIFICATION_HOOKS_CHANNEL)!;
++        const testHandler = handlers.get(TEST_NOTIFICATION_HOOK_CHANNEL)!;
++        const fireHandler = handlers.get(FIRE_NOTIFICATION_HOOKS_CHANNEL)!;
++        const ipcEvent = { sender: { id: 1 } };
++
++        const initial = yield* Effect.promise(() =>
++          Promise.resolve(getHandler(ipcEvent, undefined)),
++        );
++        expect(initial).toEqual({ hooks: [], lastResults: {} });
++
++        const saved = yield* Effect.promise(() =>
++          Promise.resolve(saveHandler(ipcEvent, [sampleHook])),
++        );
++        expect(saved).toEqual({ hooks: [sampleHook], lastResults: {} });
++        expect(yield* fileSystem.exists(path.join(tempDir, "notification-hooks.json"))).toBe(true);
++        expect(broadcasts[0]).toEqual({ hooks: [sampleHook], lastResults: {} });
++
++        const testResult = yield* Effect.promise(() =>
++          Promise.resolve(testHandler(ipcEvent, sampleHook)),
++        );
++        expect(testResult).toMatchObject({
++          hookId: "notify-done",
++          ok: true,
++          statusCode: 200,
++        });
++        expect(fetchMock).toHaveBeenCalledTimes(1);
++
++        yield* Effect.promise(() => Promise.resolve(fireHandler(ipcEvent, samplePayload)));
++        yield* Deferred.await(secondFetchDone);
++        expect(fetchMock).toHaveBeenCalledTimes(2);
++        expect(fetchMock.mock.calls[1]?.[0]).toBe("http://127.0.0.1:8080/notify/completed");
++      }),
++    ).pipe(
++      Effect.provide(
++        Layer.mergeAll(
++          Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
++            stateDir: tempDir,
++          } as DesktopEnvironment.DesktopEnvironment["Service"]),
++          DesktopIpc.layerTest({
++            handle: (channel, handler) => {
++              handlers.set(channel, handler);
++            },
++            removeHandler: (channel) => {
++              handlers.delete(channel);
++            },
++            on: vi.fn(),
++            removeAllListeners: vi.fn(),
++          }),
++        ),
++      ),
++    );
++  }).pipe(
++    Effect.scoped,
++    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++    Effect.provideService(HostProcess.Platform, "darwin"),
++  ),
++);
+diff --git a/apps/desktop/src/ipc/methods/notificationHooks.ts b/apps/desktop/src/ipc/methods/notificationHooks.ts
+new file mode 100644
+index 000000000..9122b7f63
+--- /dev/null
++++ b/apps/desktop/src/ipc/methods/notificationHooks.ts
+@@ -0,0 +1,214 @@
++import {
++  type NotificationHook,
++  type NotificationHookExecutionResult,
++  NotificationHookExecutionResultSchema,
++  NotificationHookFirePayloadSchema,
++  NotificationHookSchema,
++  NotificationHooksConfigSchema,
++  type NotificationHooksState,
++  NotificationHooksStateSchema,
++} from "@t3tools/contracts";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import { fromLenientJson } from "@t3tools/shared/schemaJson";
++import * as Electron from "electron";
++import * as SecureRandom from "effect/crypto/SecureRandom";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Path from "effect/Path";
++import { ChildProcessSpawner } from "effect/process";
++import * as Schema from "effect/Schema";
++
++import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
++import {
++  FIRE_NOTIFICATION_HOOKS_CHANNEL,
++  GET_NOTIFICATION_HOOKS_CHANNEL,
++  NOTIFICATION_HOOKS_CHANGED_CHANNEL,
++  SAVE_NOTIFICATION_HOOKS_CHANNEL,
++  TEST_NOTIFICATION_HOOK_CHANNEL,
++} from "../channels.ts";
++import * as DesktopIpc from "../DesktopIpc.ts";
++import {
++  createSampleNotificationHookPayload,
++  executeNotificationHook,
++  type NotificationHookRunnerDeps,
++  shouldRunNotificationHook,
++} from "./notificationHooksRunner.ts";
++
++const HOOKS_FILE_NAME = "notification-hooks.json";
++const MAX_CONCURRENT_HOOKS = 4;
++
++const NotificationHooksConfigJson = fromLenientJson(NotificationHooksConfigSchema);
++const decodeConfigJson = Schema.decodeEffect(NotificationHooksConfigJson);
++const encodeConfigJson = Schema.encodeEffect(NotificationHooksConfigJson);
++
++export interface InstallNotificationHooksOptions extends NotificationHookRunnerDeps {
++  readonly onBroadcast?: (state: NotificationHooksState) => void;
++}
++
++function broadcastToWindows(state: NotificationHooksState): void {
++  try {
++    for (const window of Electron.BrowserWindow.getAllWindows()) {
++      if (!window.isDestroyed()) {
++        window.webContents.send(NOTIFICATION_HOOKS_CHANGED_CHANNEL, state);
++      }
++    }
++  } catch {
++    // Ignore broadcast failures during shutdown.
++  }
++}
++
++export const installNotificationHooks = Effect.fn("desktop.ipc.installNotificationHooks")(
++  function* (options: InstallNotificationHooksOptions = {}) {
++    const ipc = yield* DesktopIpc.DesktopIpc;
++    const environment = yield* DesktopEnvironment.DesktopEnvironment;
++    const fileSystem = yield* FileSystem.FileSystem;
++    const path = yield* Path.Path;
++    const random = yield* SecureRandom.SecureRandom;
++    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
++    const platform = yield* HostProcess.Platform;
++
++    const configPath = path.join(environment.stateDir, HOOKS_FILE_NAME);
++    let cachedHooks: ReadonlyArray<NotificationHook> | null = null;
++    const lastResults = new Map<string, NotificationHookExecutionResult>();
++    const notifyBroadcast = options.onBroadcast ?? broadcastToWindows;
++
++    const snapshot = (hooks: ReadonlyArray<NotificationHook>): NotificationHooksState => ({
++      hooks,
++      lastResults: Object.fromEntries(lastResults),
++    });
++
++    const loadHooks = Effect.fnUntraced(function* (): Effect.fn.Return<
++      ReadonlyArray<NotificationHook>
++    > {
++      if (cachedHooks !== null) return cachedHooks;
++      const loaded = yield* fileSystem.readFileString(configPath).pipe(
++        Effect.flatMap(decodeConfigJson),
++        Effect.map((config) => config.hooks),
++        Effect.catch((error) => {
++          const isNotFound =
++            typeof error === "object" &&
++            error !== null &&
++            "reason" in error &&
++            typeof error.reason === "object" &&
++            error.reason !== null &&
++            "_tag" in error.reason &&
++            error.reason._tag === "NotFound";
++          return isNotFound
++            ? Effect.succeed([] as ReadonlyArray<NotificationHook>)
++            : Effect.logWarning("Could not load notification hooks config.", error).pipe(
++                Effect.annotateLogs({ configPath }),
++                Effect.as([] as ReadonlyArray<NotificationHook>),
++              );
++        }),
++      );
++      cachedHooks = loaded;
++      return loaded;
++    });
++
++    const persistHooks = Effect.fnUntraced(function* (hooks: ReadonlyArray<NotificationHook>) {
++      const encoded = yield* encodeConfigJson({ hooks });
++      const directory = path.dirname(configPath);
++      const suffix = (yield* random.uuidV4()).replace(/-/g, "");
++      const tempPath = `${configPath}.${process.pid}.${suffix}.tmp`;
++      yield* fileSystem.makeDirectory(directory, { recursive: true });
++      yield* Effect.gen(function* () {
++        yield* fileSystem.writeFileString(tempPath, `${encoded}\n`);
++        yield* fileSystem.rename(tempPath, configPath);
++      }).pipe(Effect.ensuring(fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)));
++
++      cachedHooks = hooks;
++      const activeIds = new Set(hooks.map((hook) => hook.id));
++      for (const hookId of lastResults.keys()) {
++        if (!activeIds.has(hookId)) lastResults.delete(hookId);
++      }
++      const nextState = snapshot(hooks);
++      notifyBroadcast(nextState);
++      return nextState;
++    });
++
++    const runOne = (
++      hook: NotificationHook,
++      payload: typeof NotificationHookFirePayloadSchema.Type,
++    ) =>
++      executeNotificationHook(hook, payload, options).pipe(
++        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
++        Effect.provideService(HostProcess.Platform, platform),
++      );
++
++    yield* ipc.handle(
++      DesktopIpc.makeIpcMethod({
++        channel: GET_NOTIFICATION_HOOKS_CHANNEL,
++        payload: Schema.Void,
++        result: NotificationHooksStateSchema,
++        handler: Effect.fn("desktop.ipc.notificationHooks.get")(function* () {
++          const hooks = yield* loadHooks();
++          return snapshot(hooks);
++        }),
++      }),
++    );
++
++    yield* ipc.handle(
++      DesktopIpc.makeIpcMethod({
++        channel: SAVE_NOTIFICATION_HOOKS_CHANNEL,
++        payload: Schema.Array(NotificationHookSchema),
++        result: NotificationHooksStateSchema,
++        handler: Effect.fn("desktop.ipc.notificationHooks.save")(function* (hooks) {
++          return yield* persistHooks(hooks);
++        }),
++      }),
++    );
++
++    yield* ipc.handle(
++      DesktopIpc.makeIpcMethod({
++        channel: FIRE_NOTIFICATION_HOOKS_CHANNEL,
++        payload: NotificationHookFirePayloadSchema,
++        result: Schema.Void,
++        handler: Effect.fn("desktop.ipc.notificationHooks.fire")(function* (payload) {
++          const hooks = yield* loadHooks();
++          const matching = hooks.filter((hook) => shouldRunNotificationHook(hook, payload));
++          if (matching.length === 0) return;
++          yield* Effect.forkDetach(
++            Effect.forEach(
++              matching,
++              (hook) =>
++                runOne(hook, payload).pipe(
++                  Effect.tap((result) =>
++                    Effect.sync(() => {
++                      lastResults.set(hook.id, result);
++                      if (cachedHooks !== null) {
++                        notifyBroadcast(snapshot(cachedHooks));
++                      }
++                    }),
++                  ),
++                ),
++              { concurrency: MAX_CONCURRENT_HOOKS, discard: true },
++            ).pipe(
++              Effect.catchCause((cause) =>
++                Effect.logWarning("Notification hook execution failed.", { cause }),
++              ),
++            ),
++          );
++        }),
++      }),
++    );
++
++    yield* ipc.handle(
++      DesktopIpc.makeIpcMethod({
++        channel: TEST_NOTIFICATION_HOOK_CHANNEL,
++        payload: NotificationHookSchema,
++        result: NotificationHookExecutionResultSchema,
++        handler: Effect.fn("desktop.ipc.notificationHooks.test")(function* (hook) {
++          const hooks = yield* loadHooks();
++          const event = hook.events[0] ?? "completion";
++          const payload = yield* createSampleNotificationHookPayload(event);
++          const result = yield* runOne(hook, payload);
++          if (hooks.some((candidate) => candidate.id === hook.id)) {
++            lastResults.set(hook.id, result);
++            notifyBroadcast(snapshot(hooks));
++          }
++          return result;
++        }),
++      }),
++    );
++  },
++);
+diff --git a/apps/desktop/src/ipc/methods/notificationHooksRunner.test.ts b/apps/desktop/src/ipc/methods/notificationHooksRunner.test.ts
+new file mode 100644
+index 000000000..61d6e13c0
+--- /dev/null
++++ b/apps/desktop/src/ipc/methods/notificationHooksRunner.test.ts
+@@ -0,0 +1,244 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import type { NotificationHook, NotificationHookFirePayload } from "@t3tools/contracts";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as Effect from "effect/Effect";
++import { it } from "@effect/vitest";
++import { describe, expect, vi } from "vite-plus/test";
++
++import {
++  buildHookEnv,
++  executeNotificationHook,
++  renderHookTemplate,
++  shouldRunNotificationHook,
++} from "./notificationHooksRunner.ts";
++
++const samplePayload: NotificationHookFirePayload = {
++  event: "completion",
++  title: "Thread completed",
++  threadId: "thread-1",
++  threadTitle: "Fix build & deploy",
++  environmentId: "env-vps",
++  environmentName: "Production VPS",
++  projectId: "proj-1",
++  projectName: "f3code",
++  isWindowFocused: true,
++  isViewingThread: false,
++  occurredAt: "2026-12-12T18:00:00.000Z",
++};
++
++const baseHttpHook: NotificationHook = {
++  id: "hook-1",
++  name: "Local webhook",
++  enabled: true,
++  events: ["completion"],
++  when: "not-viewing",
++  action: {
++    type: "http",
++    method: "GET",
++    url: "http://127.0.0.1:8080/notify/completed?source=desktop",
++  },
++};
++
++const provideRuntime = <A, E>(effect: Effect.Effect<A, E, NodeServices.NodeServices>) =>
++  effect.pipe(
++    Effect.provide(NodeServices.layer),
++    Effect.provideService(HostProcess.Platform, "darwin"),
++  );
++
++describe("shouldRunNotificationHook", () => {
++  it("respects enabled, events, and when conditions", () => {
++    expect(shouldRunNotificationHook(baseHttpHook, samplePayload)).toBe(true);
++    expect(shouldRunNotificationHook({ ...baseHttpHook, enabled: false }, samplePayload)).toBe(
++      false,
++    );
++    expect(
++      shouldRunNotificationHook({ ...baseHttpHook, events: ["approval"] }, samplePayload),
++    ).toBe(false);
++    expect(
++      shouldRunNotificationHook(baseHttpHook, { ...samplePayload, isViewingThread: true }),
++    ).toBe(false);
++    expect(
++      shouldRunNotificationHook(
++        { ...baseHttpHook, when: "always" },
++        { ...samplePayload, isViewingThread: true },
++      ),
++    ).toBe(true);
++    expect(shouldRunNotificationHook({ ...baseHttpHook, when: "unfocused" }, samplePayload)).toBe(
++      false,
++    );
++    expect(
++      shouldRunNotificationHook(
++        { ...baseHttpHook, when: "unfocused" },
++        { ...samplePayload, isWindowFocused: false },
++      ),
++    ).toBe(true);
++  });
++});
++
++describe("renderHookTemplate & buildHookEnv", () => {
++  it("replaces known placeholders and url-encodes when requested", () => {
++    expect(
++      renderHookTemplate(
++        "http://127.0.0.1:8080/notify/{{event}}?title={{threadTitle}}&unknown={{nope}}",
++        samplePayload,
++        { urlEncode: true },
++      ),
++    ).toBe(
++      "http://127.0.0.1:8080/notify/completion?title=Fix%20build%20%26%20deploy&unknown={{nope}}",
++    );
++
++    expect(renderHookTemplate("{{projectName}}: {{threadTitle}}", samplePayload)).toBe(
++      "f3code: Fix build & deploy",
++    );
++  });
++
++  it("populates F3_HOOK_* environment variables", () => {
++    const env = buildHookEnv(samplePayload, { EXISTING: "1" });
++    expect(env.EXISTING).toBe("1");
++    expect(env.F3_HOOK_EVENT).toBe("completion");
++    expect(env.F3_HOOK_TITLE).toBe("Thread completed");
++    expect(env.F3_THREAD_ID).toBe("thread-1");
++    expect(env.F3_THREAD_TITLE).toBe("Fix build & deploy");
++    expect(env.F3_ENVIRONMENT_ID).toBe("env-vps");
++    expect(env.F3_ENVIRONMENT_NAME).toBe("Production VPS");
++    expect(env.F3_PROJECT_NAME).toBe("f3code");
++  });
++});
++
++describe("executeNotificationHook (HTTP)", () => {
++  it.live("performs GET requests with rendered URLs", () =>
++    Effect.gen(function* () {
++      const fetchImpl = vi.fn(
++        async (_input: string | URL | Request, _init?: RequestInit) =>
++          new Response("ok", { status: 200 }),
++      );
++      const result = yield* executeNotificationHook(baseHttpHook, samplePayload, {
++        fetchImpl: fetchImpl as unknown as typeof fetch,
++      });
++      expect(result.ok).toBe(true);
++      expect(result.statusCode).toBe(200);
++      expect(fetchImpl).toHaveBeenCalledTimes(1);
++      expect(fetchImpl.mock.calls[0]?.[0]).toBe(
++        "http://127.0.0.1:8080/notify/completed?source=desktop",
++      );
++      expect(fetchImpl.mock.calls[0]?.[1]?.method).toBe("GET");
++      expect(fetchImpl.mock.calls[0]?.[1]?.body).toBeUndefined();
++    }).pipe(provideRuntime),
++  );
++
++  it.live("sends default JSON payload on POST when body is omitted", () =>
++    Effect.gen(function* () {
++      const fetchImpl = vi.fn(
++        async (_input: string | URL | Request, _init?: RequestInit) =>
++          new Response(null, { status: 204 }),
++      );
++      const postHook: NotificationHook = {
++        ...baseHttpHook,
++        action: {
++          type: "http",
++          method: "POST",
++          url: "https://example.test/webhook",
++          headers: { Authorization: "Bearer secret-{{event}}" },
++        },
++      };
++      const result = yield* executeNotificationHook(postHook, samplePayload, {
++        fetchImpl: fetchImpl as unknown as typeof fetch,
++      });
++      expect(result.ok).toBe(true);
++      expect(result.statusCode).toBe(204);
++      const init = fetchImpl.mock.calls[0]?.[1];
++      expect(init?.method).toBe("POST");
++      const headers = init?.headers as Record<string, string> | undefined;
++      expect(headers?.["Content-Type"]).toBe("application/json");
++      expect(headers?.Authorization).toBe("Bearer secret-completion");
++      expect(JSON.parse(String(init?.body))).toEqual(samplePayload);
++    }).pipe(provideRuntime),
++  );
++
++  it.live("reports non-2xx responses and rejects unsupported protocols", () =>
++    Effect.gen(function* () {
++      const fetchImpl = vi.fn(
++        async (_input: string | URL | Request, _init?: RequestInit) =>
++          new Response("boom", { status: 503, statusText: "Unavailable" }),
++      );
++      const failed = yield* executeNotificationHook(baseHttpHook, samplePayload, {
++        fetchImpl: fetchImpl as unknown as typeof fetch,
++      });
++      expect(failed.ok).toBe(false);
++      expect(failed.statusCode).toBe(503);
++      expect(failed.error).toContain("503");
++
++      const badProtocol = yield* executeNotificationHook(
++        {
++          ...baseHttpHook,
++          action: { type: "http", method: "GET", url: "file:///etc/passwd" },
++        },
++        samplePayload,
++        { fetchImpl: fetchImpl as unknown as typeof fetch },
++      );
++      expect(badProtocol.ok).toBe(false);
++      expect(badProtocol.error).toContain("Unsupported URL protocol");
++    }).pipe(provideRuntime),
++  );
++});
++
++describe("executeNotificationHook (command)", () => {
++  it.live("runs a shell command with env vars and JSON on stdin", () =>
++    Effect.gen(function* () {
++      const hook: NotificationHook = {
++        id: "cmd-1",
++        name: "Echo check",
++        enabled: true,
++        events: ["completion"],
++        when: "always",
++        action: {
++          type: "command",
++          command: 'read line; test "$F3_HOOK_EVENT" = "completion" && test -n "$line"',
++        },
++      };
++      const result = yield* executeNotificationHook(hook, samplePayload);
++      expect(result.ok).toBe(true);
++      expect(result.exitCode).toBe(0);
++    }).pipe(provideRuntime),
++  );
++
++  it.live("captures stderr and non-zero exit codes", () =>
++    Effect.gen(function* () {
++      const hook: NotificationHook = {
++        id: "cmd-2",
++        name: "Fail check",
++        enabled: true,
++        events: ["completion"],
++        when: "always",
++        action: {
++          type: "command",
++          command: 'echo "hook failed" >&2; exit 42',
++        },
++      };
++      const result = yield* executeNotificationHook(hook, samplePayload);
++      expect(result.ok).toBe(false);
++      expect(result.exitCode).toBe(42);
++      expect(result.error).toBe("hook failed");
++    }).pipe(provideRuntime),
++  );
++
++  it.live("times out hanging commands", () =>
++    Effect.gen(function* () {
++      const hook: NotificationHook = {
++        id: "cmd-3",
++        name: "Slow check",
++        enabled: true,
++        events: ["completion"],
++        when: "always",
++        timeoutMs: 500,
++        action: {
++          type: "command",
++          command: "sleep 5",
++        },
++      };
++      const result = yield* executeNotificationHook(hook, samplePayload);
++      expect(result.ok).toBe(false);
++      expect(result.error).toContain("Timed out");
++    }).pipe(provideRuntime),
++  );
++});
+diff --git a/apps/desktop/src/ipc/methods/notificationHooksRunner.ts b/apps/desktop/src/ipc/methods/notificationHooksRunner.ts
+new file mode 100644
+index 000000000..047fd8dbd
+--- /dev/null
++++ b/apps/desktop/src/ipc/methods/notificationHooksRunner.ts
+@@ -0,0 +1,341 @@
++import {
++  type NotificationHook,
++  type NotificationHookEvent,
++  type NotificationHookExecutionResult,
++  type NotificationHookFirePayload,
++  NotificationHookFirePayloadSchema,
++} from "@t3tools/contracts";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as Clock from "effect/Clock";
++import * as DateTime from "effect/DateTime";
++import * as Duration from "effect/Duration";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import { ChildProcess, ChildProcessSpawner } from "effect/process";
++import * as Schema from "effect/Schema";
++import * as Stream from "effect/Stream";
++
++const encodePayloadJson = Schema.encodeSync(
++  Schema.fromJsonString(NotificationHookFirePayloadSchema),
++);
++
++export const DEFAULT_HTTP_HOOK_TIMEOUT_MS = 5_000;
++export const DEFAULT_COMMAND_HOOK_TIMEOUT_MS = 10_000;
++const MAX_STDERR_CHARS = 1_024;
++const KILL_GRACE_PERIOD = Duration.millis(500);
++
++export interface NotificationHookRunnerDeps {
++  readonly fetchImpl?: typeof fetch;
++  readonly baseEnv?: NodeJS.ProcessEnv;
++}
++
++export function shouldRunNotificationHook(
++  hook: NotificationHook,
++  payload: NotificationHookFirePayload,
++): boolean {
++  if (!hook.enabled) return false;
++  if (!hook.events.includes(payload.event)) return false;
++  switch (hook.when) {
++    case "always":
++      return true;
++    case "not-viewing":
++      return !payload.isViewingThread;
++    case "unfocused":
++      return !payload.isWindowFocused;
++  }
++}
++
++export function renderHookTemplate(
++  template: string,
++  payload: NotificationHookFirePayload,
++  options?: { readonly urlEncode?: boolean },
++): string {
++  const values: Readonly<Record<string, string>> = {
++    event: payload.event,
++    title: payload.title,
++    threadId: payload.threadId,
++    threadTitle: payload.threadTitle,
++    environmentId: payload.environmentId,
++    environmentName: payload.environmentName ?? "",
++    projectId: payload.projectId ?? "",
++    projectName: payload.projectName ?? "",
++    occurredAt: payload.occurredAt,
++  };
++  return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key: string) => {
++    if (!Object.hasOwn(values, key)) return match;
++    const raw = values[key] ?? "";
++    return options?.urlEncode ? encodeURIComponent(raw) : raw;
++  });
++}
++
++export function buildHookEnv(
++  payload: NotificationHookFirePayload,
++  baseEnv: NodeJS.ProcessEnv = process.env,
++): NodeJS.ProcessEnv {
++  return {
++    ...baseEnv,
++    F3_HOOK_EVENT: payload.event,
++    F3_HOOK_TITLE: payload.title,
++    F3_THREAD_ID: payload.threadId,
++    F3_THREAD_TITLE: payload.threadTitle,
++    F3_ENVIRONMENT_ID: payload.environmentId,
++    F3_ENVIRONMENT_NAME: payload.environmentName ?? "",
++    F3_PROJECT_ID: payload.projectId ?? "",
++    F3_PROJECT_NAME: payload.projectName ?? "",
++    F3_HOOK_OCCURRED_AT: payload.occurredAt,
++  };
++}
++
++const SAMPLE_TITLES: Readonly<Record<NotificationHookEvent, string>> = {
++  completion: "Thread completed",
++  approval: "Approval needed",
++  input: "Input needed",
++  failed: "Thread failed",
++  limited: "Usage limit reached",
++  request: "Guest request",
++};
++
++export const createSampleNotificationHookPayload = (
++  event: NotificationHookEvent,
++): Effect.Effect<NotificationHookFirePayload> =>
++  DateTime.now.pipe(
++    Effect.map((now) => ({
++      event,
++      title: SAMPLE_TITLES[event],
++      threadId: "test-thread",
++      threadTitle: "Test notification hook",
++      environmentId: "local",
++      environmentName: "Local",
++      projectId: "test-project",
++      projectName: "Sample project",
++      isWindowFocused: false,
++      isViewingThread: false,
++      occurredAt: DateTime.formatIso(now),
++    })),
++  );
++
++function errorMessage(error: unknown): string {
++  if (error instanceof Error) {
++    if (error.name === "TimeoutError" || error.name === "AbortError") {
++      return "Timed out";
++    }
++    return error.message || error.name;
++  }
++  return String(error);
++}
++
++const executeHttpHook = Effect.fn("desktop.notificationHooks.executeHttp")(function* (
++  hook: NotificationHook & { readonly action: { readonly type: "http" } },
++  payload: NotificationHookFirePayload,
++  deps: NotificationHookRunnerDeps,
++): Effect.fn.Return<NotificationHookExecutionResult> {
++  const startedAt = yield* Clock.currentTimeMillis;
++  const occurredAt = DateTime.formatIso(DateTime.makeUnsafe(startedAt));
++  const timeoutMs = hook.timeoutMs ?? DEFAULT_HTTP_HOOK_TIMEOUT_MS;
++
++  const renderedUrl = renderHookTemplate(hook.action.url.trim(), payload, { urlEncode: true });
++  const parsedUrl = URL.parse(renderedUrl);
++  if (parsedUrl === null) {
++    return {
++      hookId: hook.id,
++      ok: false,
++      durationMs: Math.max(0, (yield* Clock.currentTimeMillis) - startedAt),
++      error: "Invalid URL",
++      occurredAt,
++    };
++  }
++  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
++    return {
++      hookId: hook.id,
++      ok: false,
++      durationMs: Math.max(0, (yield* Clock.currentTimeMillis) - startedAt),
++      error: `Unsupported URL protocol: ${parsedUrl.protocol}`,
++      occurredAt,
++    };
++  }
++
++  const headers: Record<string, string> = {};
++  let hasContentType = false;
++  if (hook.action.headers) {
++    for (const [rawKey, rawValue] of Object.entries(hook.action.headers)) {
++      const key = rawKey.trim();
++      if (!key) continue;
++      if (key.toLowerCase() === "content-type") hasContentType = true;
++      headers[key] = renderHookTemplate(rawValue, payload);
++    }
++  }
++
++  let body: string | undefined;
++  if (hook.action.method === "POST") {
++    const customBody = hook.action.body;
++    if (customBody !== undefined && customBody.trim() !== "") {
++      body = renderHookTemplate(customBody, payload);
++    } else {
++      body = encodePayloadJson(payload);
++      if (!hasContentType) {
++        headers["Content-Type"] = "application/json";
++      }
++    }
++  }
++
++  const fetchImpl = deps.fetchImpl ?? fetch;
++  const outcome = yield* Effect.tryPromise({
++    try: async () => {
++      const response = await fetchImpl(parsedUrl.toString(), {
++        method: hook.action.method,
++        headers,
++        ...(body !== undefined ? { body } : {}),
++        signal: AbortSignal.timeout(timeoutMs),
++      });
++      await response.body?.cancel().catch(() => undefined);
++      return response;
++    },
++    catch: (error) => errorMessage(error),
++  }).pipe(Effect.result);
++
++  const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt);
++  if (outcome._tag === "Failure") {
++    return {
++      hookId: hook.id,
++      ok: false,
++      durationMs,
++      error: outcome.failure,
++      occurredAt,
++    };
++  }
++
++  const response = outcome.success;
++  return {
++    hookId: hook.id,
++    ok: response.ok,
++    durationMs,
++    statusCode: response.status,
++    ...(response.ok
++      ? {}
++      : {
++          error: `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`,
++        }),
++    occurredAt,
++  };
++});
++
++const executeCommandHook = Effect.fn("desktop.notificationHooks.executeCommand")(function* (
++  hook: NotificationHook & { readonly action: { readonly type: "command" } },
++  payload: NotificationHookFirePayload,
++  deps: NotificationHookRunnerDeps,
++): Effect.fn.Return<
++  NotificationHookExecutionResult,
++  never,
++  ChildProcessSpawner.ChildProcessSpawner
++> {
++  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
++  const platform = yield* HostProcess.Platform;
++  const startedAt = yield* Clock.currentTimeMillis;
++  const occurredAt = DateTime.formatIso(DateTime.makeUnsafe(startedAt));
++  const timeoutMs = hook.timeoutMs ?? DEFAULT_COMMAND_HOOK_TIMEOUT_MS;
++  const baseEnv = deps.baseEnv ?? process.env;
++  const env = buildHookEnv(payload, baseEnv);
++
++  const shellCommand =
++    platform === "win32"
++      ? {
++          cmd: baseEnv.ComSpec || "cmd.exe",
++          args: ["/d", "/s", "/c", hook.action.command] as const,
++        }
++      : {
++          cmd: baseEnv.SHELL || "/bin/sh",
++          args: ["-c", hook.action.command] as const,
++        };
++
++  const stdinPayload = new TextEncoder().encode(`${encodePayloadJson(payload)}\n`);
++
++  const runOutcome = yield* Effect.scoped(
++    Effect.gen(function* () {
++      const child = yield* spawner.spawn(
++        ChildProcess.make(shellCommand.cmd, [...shellCommand.args], {
++          env,
++          extendEnv: false,
++          stdin: "pipe",
++          stdout: "ignore",
++          stderr: "pipe",
++          killSignal: "SIGTERM",
++          forceKillAfter: KILL_GRACE_PERIOD,
++        }),
++      );
++      const feedStdin = Stream.make(stdinPayload).pipe(Stream.run(child.stdin), Effect.ignore);
++      const readStderr = Stream.mkString(Stream.decodeText(child.stderr)).pipe(
++        Effect.map((text) => text.slice(0, MAX_STDERR_CHARS).trim()),
++        Effect.orElseSucceed(() => ""),
++      );
++      const [, stderrText, exitCode] = yield* Effect.all([feedStdin, readStderr, child.exitCode], {
++        concurrency: 3,
++      });
++      return { stderrText, exitCode };
++    }),
++  ).pipe(Effect.timeoutOption(Duration.millis(timeoutMs)), Effect.result);
++
++  const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt);
++  if (runOutcome._tag === "Failure") {
++    return {
++      hookId: hook.id,
++      ok: false,
++      durationMs,
++      exitCode: null,
++      error: errorMessage(runOutcome.failure),
++      occurredAt,
++    };
++  }
++
++  if (Option.isNone(runOutcome.success)) {
++    return {
++      hookId: hook.id,
++      ok: false,
++      durationMs,
++      exitCode: null,
++      error: "Timed out",
++      occurredAt,
++    };
++  }
++
++  const { stderrText, exitCode } = runOutcome.success.value;
++  if (exitCode === 0) {
++    return {
++      hookId: hook.id,
++      ok: true,
++      durationMs,
++      exitCode: 0,
++      occurredAt,
++    };
++  }
++  return {
++    hookId: hook.id,
++    ok: false,
++    durationMs,
++    exitCode,
++    error: stderrText || `Exited with code ${exitCode}`,
++    occurredAt,
++  };
++});
++
++export const executeNotificationHook = (
++  hook: NotificationHook,
++  payload: NotificationHookFirePayload,
++  deps: NotificationHookRunnerDeps = {},
++): Effect.Effect<
++  NotificationHookExecutionResult,
++  never,
++  ChildProcessSpawner.ChildProcessSpawner
++> => {
++  if (hook.action.type === "http") {
++    return executeHttpHook(
++      hook as NotificationHook & { readonly action: { readonly type: "http" } },
++      payload,
++      deps,
++    );
++  }
++  return executeCommandHook(
++    hook as NotificationHook & { readonly action: { readonly type: "command" } },
++    payload,
++    deps,
++  );
++};
+diff --git a/apps/desktop/src/preload.ts b/apps/desktop/src/preload.ts
+index 672644af4..f433160a4 100644
+--- a/apps/desktop/src/preload.ts
++++ b/apps/desktop/src/preload.ts
+@@ -136,6 +136,23 @@ contextBridge.exposeInMainWorld("desktopBridge", {
+     ipcRenderer.on(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
+     return () => ipcRenderer.removeListener(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
+   },
++  getNotificationHooks: () => ipcRenderer.invoke(IpcChannels.GET_NOTIFICATION_HOOKS_CHANNEL),
++  saveNotificationHooks: (hooks) =>
++    ipcRenderer.invoke(IpcChannels.SAVE_NOTIFICATION_HOOKS_CHANNEL, hooks),
++  fireNotificationHooks: (payload) =>
++    ipcRenderer.invoke(IpcChannels.FIRE_NOTIFICATION_HOOKS_CHANNEL, payload),
++  testNotificationHook: (hook) =>
++    ipcRenderer.invoke(IpcChannels.TEST_NOTIFICATION_HOOK_CHANNEL, hook),
++  onNotificationHooksChanged: (listener) => {
++    const handler = (_event: Electron.IpcRendererEvent, state: unknown) => {
++      if (typeof state === "object" && state !== null) {
++        listener(state as Parameters<typeof listener>[0]);
++      }
++    };
++    ipcRenderer.on(IpcChannels.NOTIFICATION_HOOKS_CHANGED_CHANNEL, handler);
++    return () =>
++      ipcRenderer.removeListener(IpcChannels.NOTIFICATION_HOOKS_CHANGED_CHANNEL, handler);
++  },
+   onTrackpadScrollBegin: (listener) => {
+     const handler = () => listener();
+     ipcRenderer.on(IpcChannels.TRACKPAD_SCROLL_BEGIN_CHANNEL, handler);
+diff --git a/apps/web/src/components/ThreadNotificationCoordinator.tsx b/apps/web/src/components/ThreadNotificationCoordinator.tsx
+index 4b208fd9c..2e7c92f48 100644
+--- a/apps/web/src/components/ThreadNotificationCoordinator.tsx
++++ b/apps/web/src/components/ThreadNotificationCoordinator.tsx
+@@ -8,7 +8,12 @@ import {
+ import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+ import type { AnyRouter } from "@tanstack/react-router";
+ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
++import type {
++  EnvironmentId,
++  NotificationHookEvent,
++  OrchestrationV2ThreadShell,
++  ThreadId,
++} from "@t3tools/contracts";
+ import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+ import type { ClientSettings } from "@t3tools/contracts/settings";
+ import * as Option from "effect/Option";
+@@ -54,6 +59,11 @@ import {
+ import { useUiStateStore } from "../uiStateStore";
+ import { environmentProjects } from "../state/projects";
+ import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
++import {
++  fireNotificationHooks,
++  hasEnabledNotificationHooks,
++  subscribeNotificationHooks,
++} from "../notificationHooksStore";
+ 
+ interface NotificationState extends ThreadNotificationObservation {
+   readonly raw: OrchestrationV2ThreadShell;
+@@ -209,6 +219,55 @@ export function startThreadNotifications(
+       );
+     }
+     const threadRef = { environmentId, threadId: thread.id };
++    const isWindowFocused =
++      (document.visibilityState === "visible" && document.hasFocus()) ||
++      isThreadPopoutFocused(threadRef);
++    const isViewingThread =
++      isThreadPopoutFocused(threadRef) ||
++      (document.visibilityState === "visible" &&
++        document.hasFocus() &&
++        active.environmentId === environmentId &&
++        active.threadId === thread.id &&
++        !isThreadPoppedOut(threadRef));
++    const hookEvent: NotificationHookEvent =
++      kind === "completion"
++        ? "completion"
++        : status === "approval"
++          ? "approval"
++          : status === "limited"
++            ? "limited"
++            : status === "failed"
++              ? "failed"
++              : status === "request"
++                ? "request"
++                : "input";
++    const projects = registry.get(environmentProjects.projectsAtom);
++    const projectName =
++      projects.find(
++        (project) => project.environmentId === environmentId && project.id === thread.projectId,
++      )?.title ?? null;
++    let environmentName: string | null = null;
++    try {
++      const summaries = registry.get(environmentSummaries.environmentsAtom);
++      environmentName =
++        summaries.find((summary) => summary.environmentId === environmentId)?.environmentLabel ??
++        null;
++    } catch {
++      environmentName = null;
++    }
++    fireNotificationHooks({
++      event: hookEvent,
++      title,
++      threadId: thread.id,
++      threadTitle: thread.title,
++      environmentId,
++      environmentName,
++      projectId: thread.projectId ?? null,
++      projectName,
++      isWindowFocused,
++      isViewingThread,
++      occurredAt: new Date().toISOString(),
++    });
+     // A thread watched in its own focused window needs no toast or OS notification.
+     if (isThreadPopoutFocused(threadRef)) return;
+     if (
+@@ -423,7 +482,8 @@ export function startThreadNotifications(
+ 
+   const syncEnvironments = () => {
+     const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+-    const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
++    const enabled =
++      notificationMode !== "off" || inAppNotificationsEnabled || hasEnabledNotificationHooks();
+     if (!enabled) closeToasts(() => true);
+     const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
+     const activeIds = new Set(environmentIds);
+@@ -513,6 +573,7 @@ export function startThreadNotifications(
+     syncEnvironments();
+   };
+   const unsubscribeSettings = subscribeClientSettings(onSettings);
++  const unsubscribeNotificationHooks = subscribeNotificationHooks(syncEnvironments);
+   const unsubscribeEnvironmentIds = registry.subscribe(
+     environmentSummaries.environmentIdsAtom,
+     () => {
+@@ -530,6 +591,7 @@ export function startThreadNotifications(
+ 
+   return () => {
+     unsubscribeSettings();
++    unsubscribeNotificationHooks();
+     unsubscribeProjectScope();
+     for (const unsubscribe of unsubscribeProjects) unsubscribe();
+     unsubscribeEnvironmentIds();
+diff --git a/apps/web/src/components/settings/NotificationHooksSettings.logic.test.ts b/apps/web/src/components/settings/NotificationHooksSettings.logic.test.ts
+new file mode 100644
+index 000000000..1d870bb2a
+--- /dev/null
++++ b/apps/web/src/components/settings/NotificationHooksSettings.logic.test.ts
+@@ -0,0 +1,127 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  createEmptyNotificationHookDraft,
++  draftToNotificationHook,
++  duplicateNotificationHook,
++  formatExecutionResultSummary,
++  formatHeadersText,
++  formatHookTargetSummary,
++  notificationHookToDraft,
++  parseHeadersText,
++  toggleDraftEvent,
++} from "./NotificationHooksSettings.logic";
++
++describe("NotificationHooksSettings.logic", () => {
++  it("parses and formats headers", () => {
++    const parsed = parseHeadersText("Authorization: Bearer abc\n\nX-Custom: hello:world");
++    expect(parsed).toEqual({
++      headers: {
++        Authorization: "Bearer abc",
++        "X-Custom": "hello:world",
++      },
++    });
++    expect(formatHeadersText("headers" in parsed ? parsed.headers : undefined)).toBe(
++      "Authorization: Bearer abc\nX-Custom: hello:world",
++    );
++    expect(parseHeadersText("   \n")).toEqual({ headers: undefined });
++    expect(parseHeadersText("missing-colon")).toHaveProperty("error");
++  });
++
++  it("validates and converts HTTP and shell drafts", () => {
++    const httpResult = draftToNotificationHook(
++      {
++        ...createEmptyNotificationHookDraft(),
++        name: "Local webhook",
++        httpMethod: "GET",
++        httpUrl: "http://127.0.0.1:8080/notify/{{event}}?source=desktop",
++        timeoutSeconds: "2.5",
++      },
++      "id-1",
++    );
++    expect("hook" in httpResult).toBe(true);
++    if ("hook" in httpResult) {
++      expect(httpResult.hook.timeoutMs).toBe(2500);
++      expect(formatHookTargetSummary(httpResult.hook)).toBe(
++        "GET http://127.0.0.1:8080/notify/{{event}}?source=desktop",
++      );
++      expect(notificationHookToDraft(httpResult.hook).timeoutSeconds).toBe("2.5");
++    }
++
++    expect(
++      draftToNotificationHook(
++        {
++          ...createEmptyNotificationHookDraft(),
++          name: "Bad",
++          httpUrl: "ftp://example.com",
++        },
++        "id-bad",
++      ),
++    ).toHaveProperty("error");
++
++    const cmdResult = draftToNotificationHook(
++      {
++        ...createEmptyNotificationHookDraft(),
++        name: "Local script",
++        actionType: "command",
++        command: "/path/to/notify-hook.sh",
++      },
++      "id-2",
++    );
++    expect("hook" in cmdResult).toBe(true);
++    if ("hook" in cmdResult) {
++      expect(formatHookTargetSummary(cmdResult.hook)).toBe("$ /path/to/notify-hook.sh");
++    }
++  });
++
++  it("duplicates hooks cleanly and orders toggled events", () => {
++    const base = draftToNotificationHook(
++      {
++        ...createEmptyNotificationHookDraft(),
++        name: "Notify completed",
++        httpUrl: "http://127.0.0.1:8080/notify/completed",
++        httpHeadersText: "X-Test: 1",
++      },
++      "id-1",
++    );
++    if (!("hook" in base)) throw new Error("expected hook");
++    const copy = duplicateNotificationHook(base.hook, "id-2");
++    expect(copy.id).toBe("id-2");
++    expect(copy.name).toBe("Notify completed (copy)");
++    expect(copy.action).toEqual(base.hook.action);
++
++    const toggled = toggleDraftEvent(["completion"], "failed");
++    expect(toggled).toEqual(["completion", "failed"]);
++    expect(toggleDraftEvent(toggled, "completion")).toEqual(["failed"]);
++  });
++
++  it("formats execution summaries", () => {
++    expect(
++      formatExecutionResultSummary({
++        hookId: "1",
++        ok: true,
++        durationMs: 14.2,
++        statusCode: 200,
++        occurredAt: "2026-12-12T18:00:00.000Z",
++      }),
++    ).toBe("HTTP 200 · 14 ms");
++    expect(
++      formatExecutionResultSummary({
++        hookId: "1",
++        ok: true,
++        durationMs: 22,
++        exitCode: 0,
++        occurredAt: "2026-12-12T18:00:00.000Z",
++      }),
++    ).toBe("Exit 0 · 22 ms");
++    expect(
++      formatExecutionResultSummary({
++        hookId: "1",
++        ok: false,
++        durationMs: 5000,
++        error: "Timed out",
++        occurredAt: "2026-12-12T18:00:00.000Z",
++      }),
++    ).toBe("Timed out · 5000 ms");
++  });
++});
+diff --git a/apps/web/src/components/settings/NotificationHooksSettings.logic.ts b/apps/web/src/components/settings/NotificationHooksSettings.logic.ts
+new file mode 100644
+index 000000000..886bc64a0
+--- /dev/null
++++ b/apps/web/src/components/settings/NotificationHooksSettings.logic.ts
+@@ -0,0 +1,234 @@
++import {
++  NOTIFICATION_HOOK_EVENTS,
++  type NotificationHook,
++  type NotificationHookEvent,
++  type NotificationHookExecutionResult,
++  type NotificationHookHttpMethod,
++  type NotificationHookWhen,
++} from "@t3tools/contracts";
++import { msg } from "gt-react";
++
++import { m } from "../../i18n/messages";
++
++export interface NotificationHookDraft {
++  readonly name: string;
++  readonly enabled: boolean;
++  readonly events: ReadonlyArray<NotificationHookEvent>;
++  readonly when: NotificationHookWhen;
++  readonly actionType: "http" | "command";
++  readonly httpMethod: NotificationHookHttpMethod;
++  readonly httpUrl: string;
++  readonly httpHeadersText: string;
++  readonly httpBody: string;
++  readonly command: string;
++  readonly timeoutSeconds: string;
++}
++
++export function createEmptyNotificationHookDraft(): NotificationHookDraft {
++  return {
++    name: "",
++    enabled: true,
++    events: ["completion"],
++    when: "not-viewing",
++    actionType: "http",
++    httpMethod: "GET",
++    httpUrl: "",
++    httpHeadersText: "",
++    httpBody: "",
++    command: "",
++    timeoutSeconds: "",
++  };
++}
++
++export function formatHeadersText(headers: Readonly<Record<string, string>> | undefined): string {
++  if (!headers) return "";
++  return Object.entries(headers)
++    .map(([key, value]) => `${key}: ${value}`)
++    .join("\n");
++}
++
++export function parseHeadersText(
++  text: string,
++): { readonly headers: Record<string, string> | undefined } | { readonly error: string } {
++  const lines = text.split(/\r?\n/);
++  const headers: Record<string, string> = {};
++  let count = 0;
++  for (const [index, rawLine] of lines.entries()) {
++    const line = rawLine.trim();
++    if (!line) continue;
++    const colonIndex = line.indexOf(":");
++    if (colonIndex <= 0) {
++      return {
++        error: m(msg`Header line ${{ line: index + 1 }} must be in "Name: value" format.`),
++      };
++    }
++    const key = line.slice(0, colonIndex).trim();
++    const value = line.slice(colonIndex + 1).trim();
++    if (!key) {
++      return {
++        error: m(msg`Header line ${{ line: index + 1 }} is missing a header name.`),
++      };
++    }
++    headers[key] = value;
++    count += 1;
++  }
++  return { headers: count > 0 ? headers : undefined };
++}
++
++export function notificationHookToDraft(hook: NotificationHook): NotificationHookDraft {
++  return {
++    name: hook.name,
++    enabled: hook.enabled,
++    events: [...hook.events],
++    when: hook.when,
++    actionType: hook.action.type,
++    httpMethod: hook.action.type === "http" ? hook.action.method : "GET",
++    httpUrl: hook.action.type === "http" ? hook.action.url : "",
++    httpHeadersText: hook.action.type === "http" ? formatHeadersText(hook.action.headers) : "",
++    httpBody: hook.action.type === "http" ? (hook.action.body ?? "") : "",
++    command: hook.action.type === "command" ? hook.action.command : "",
++    timeoutSeconds:
++      hook.timeoutMs !== undefined ? String(Math.round((hook.timeoutMs / 1000) * 10) / 10) : "",
++  };
++}
++
++export function duplicateNotificationHook(
++  hook: NotificationHook,
++  nextId: string,
++): NotificationHook {
++  const copySuffix = " (copy)";
++  const trimmedName = hook.name.trim();
++  const baseName =
++    trimmedName.length + copySuffix.length > 128
++      ? trimmedName.slice(0, 128 - copySuffix.length)
++      : trimmedName;
++  return {
++    ...hook,
++    id: nextId,
++    name: `${baseName}${copySuffix}`,
++    events: [...hook.events],
++    action:
++      hook.action.type === "http"
++        ? {
++            ...hook.action,
++            ...(hook.action.headers ? { headers: { ...hook.action.headers } } : {}),
++          }
++        : { ...hook.action },
++  };
++}
++
++export function toggleDraftEvent(
++  events: ReadonlyArray<NotificationHookEvent>,
++  target: NotificationHookEvent,
++): ReadonlyArray<NotificationHookEvent> {
++  const has = events.includes(target);
++  const next = has ? events.filter((event) => event !== target) : [...events, target];
++  return NOTIFICATION_HOOK_EVENTS.filter((event) => next.includes(event));
++}
++
++export function draftToNotificationHook(
++  draft: NotificationHookDraft,
++  id: string,
++): { readonly hook: NotificationHook } | { readonly error: string } {
++  const name = draft.name.trim();
++  if (!name) {
++    return { error: m(msg("Enter a name for this hook.")) };
++  }
++  if (name.length > 128) {
++    return { error: m(msg("Hook name must be at most 128 characters.")) };
++  }
++  if (draft.events.length === 0) {
++    return { error: m(msg("Select at least one event.")) };
++  }
++
++  let timeoutMs: number | undefined;
++  const rawTimeout = draft.timeoutSeconds.trim();
++  if (rawTimeout !== "") {
++    const parsedSeconds = Number(rawTimeout);
++    if (!Number.isFinite(parsedSeconds) || parsedSeconds < 0.5 || parsedSeconds > 60) {
++      return { error: m(msg("Timeout must be between 0.5 and 60 seconds.")) };
++    }
++    timeoutMs = Math.round(parsedSeconds * 1000);
++  }
++
++  if (draft.actionType === "http") {
++    const url = draft.httpUrl.trim();
++    if (!url) {
++      return { error: m(msg("Enter a URL for the HTTP request.")) };
++    }
++    // Validate the static portion of the URL after replacing {{placeholders}} with safe tokens.
++    const probeUrl = url.replace(/\{\{\s*[a-zA-Z0-9_]+\s*\}\}/g, "placeholder");
++    let parsed: URL;
++    try {
++      parsed = new URL(probeUrl);
++    } catch {
++      return { error: m(msg("Enter a valid http:// or https:// URL.")) };
++    }
++    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
++      return { error: m(msg("URL must start with http:// or https://.")) };
++    }
++    const parsedHeaders = parseHeadersText(draft.httpHeadersText);
++    if ("error" in parsedHeaders) {
++      return { error: parsedHeaders.error };
++    }
++    const body =
++      draft.httpMethod === "POST" && draft.httpBody.trim() !== "" ? draft.httpBody : undefined;
++    return {
++      hook: {
++        id,
++        name,
++        enabled: draft.enabled,
++        events: [...draft.events],
++        when: draft.when,
++        action: {
++          type: "http",
++          method: draft.httpMethod,
++          url,
++          ...(parsedHeaders.headers ? { headers: parsedHeaders.headers } : {}),
++          ...(body !== undefined ? { body } : {}),
++        },
++        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
++      },
++    };
++  }
++
++  const command = draft.command.trim();
++  if (!command) {
++    return { error: m(msg("Enter a shell command to run.")) };
++  }
++  return {
++    hook: {
++      id,
++      name,
++      enabled: draft.enabled,
++      events: [...draft.events],
++      when: draft.when,
++      action: {
++        type: "command",
++        command,
++      },
++      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
++    },
++  };
++}
++
++export function formatHookTargetSummary(hook: NotificationHook): string {
++  if (hook.action.type === "http") {
++    return `${hook.action.method} ${hook.action.url}`;
++  }
++  return `$ ${hook.action.command}`;
++}
++
++export function formatExecutionResultSummary(result: NotificationHookExecutionResult): string {
++  const duration = `${Math.round(result.durationMs)} ms`;
++  if (result.ok) {
++    if (result.statusCode !== undefined) {
++      return `HTTP ${result.statusCode} · ${duration}`;
++    }
++    if (result.exitCode !== undefined && result.exitCode !== null) {
++      return m(msg`Exit ${{ code: result.exitCode }} · ${{ duration }}`);
++    }
++    return `OK · ${duration}`;
++  }
++  return result.error ? `${result.error} · ${duration}` : m(msg`Failed · ${{ duration }}`);
++}
+diff --git a/apps/web/src/components/settings/NotificationHooksSettings.tsx b/apps/web/src/components/settings/NotificationHooksSettings.tsx
+new file mode 100644
+index 000000000..66ad1ecf8
+--- /dev/null
++++ b/apps/web/src/components/settings/NotificationHooksSettings.tsx
+@@ -0,0 +1,666 @@
++import {
++  NOTIFICATION_HOOK_EVENTS,
++  type NotificationHook,
++  type NotificationHookEvent,
++  type NotificationHookExecutionResult,
++  type NotificationHookHttpMethod,
++  type NotificationHookWhen,
++} from "@t3tools/contracts";
++import { msg, useGT, useMessages, type Msg } from "gt-react";
++import {
++  CheckCircle2Icon,
++  ChevronDownIcon,
++  ChevronRightIcon,
++  CopyIcon,
++  GlobeIcon,
++  PencilIcon,
++  PlayIcon,
++  PlusIcon,
++  TerminalIcon,
++  Trash2Icon,
++  XCircleIcon,
++} from "lucide-react";
++import { useState } from "react";
++
++import { cn } from "../../lib/utils";
++import {
++  isNotificationHooksSupported,
++  saveNotificationHooks,
++  testNotificationHook,
++  useNotificationHooksState,
++} from "../../notificationHooksStore";
++import { Button } from "../ui/button";
++import {
++  Dialog,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogPanel,
++  DialogPopup,
++  DialogTitle,
++} from "../ui/dialog";
++import { Input } from "../ui/input";
++import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
++import { Spinner } from "../ui/spinner";
++import { Switch } from "../ui/switch";
++import { Textarea } from "../ui/textarea";
++import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
++import {
++  createEmptyNotificationHookDraft,
++  draftToNotificationHook,
++  duplicateNotificationHook,
++  formatExecutionResultSummary,
++  formatHookTargetSummary,
++  type NotificationHookDraft,
++  notificationHookToDraft,
++  toggleDraftEvent,
++} from "./NotificationHooksSettings.logic";
++import { SettingsRow } from "./settingsLayout";
++import { useSearchableSetting } from "./settingsSearch";
++
++let nextLocalHookSeq = 0;
++
++function newHookId(): string {
++  nextLocalHookSeq += 1;
++  return `hook-${Date.now().toString(36)}-${nextLocalHookSeq.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
++}
++
++const EVENT_LABELS: Readonly<Record<NotificationHookEvent, string | Msg>> = {
++  completion: msg("Completion"),
++  approval: msg("Approval"),
++  input: msg("Input needed"),
++  failed: msg("Failed"),
++  limited: msg("Usage limit"),
++  request: msg("Guest request"),
++};
++
++const WHEN_LABELS: Readonly<Record<NotificationHookWhen, string | Msg>> = {
++  always: msg("Always"),
++  "not-viewing": msg("Not viewing thread"),
++  unfocused: msg("App in background"),
++};
++
++export function NotificationHooksSettings() {
++  const gt = useGT();
++  const m = useMessages();
++  const searchableSetting = useSearchableSetting();
++  const { hooks, lastResults } = useNotificationHooksState();
++  const [editorOpen, setEditorOpen] = useState(false);
++  const [editingHookId, setEditingHookId] = useState<string | null>(null);
++  const [draft, setDraft] = useState<NotificationHookDraft>(createEmptyNotificationHookDraft);
++  const [advancedOpen, setAdvancedOpen] = useState(false);
++  const [formError, setFormError] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
++  const [testingId, setTestingId] = useState<string | null>(null);
++  const [editorTesting, setEditorTesting] = useState(false);
++  const [editorTestResult, setEditorTestResult] = useState<NotificationHookExecutionResult | null>(
++    null,
++  );
++
++  if (!isNotificationHooksSupported()) return null;
++
++  const openCreate = () => {
++    setEditingHookId(null);
++    setDraft(createEmptyNotificationHookDraft());
++    setAdvancedOpen(false);
++    setFormError(null);
++    setEditorTestResult(null);
++    setEditorOpen(true);
++  };
++
++  const openEdit = (hook: NotificationHook) => {
++    const nextDraft = notificationHookToDraft(hook);
++    setEditingHookId(hook.id);
++    setDraft(nextDraft);
++    setAdvancedOpen(
++      nextDraft.actionType === "http" &&
++        (nextDraft.httpMethod === "POST" ||
++          nextDraft.httpHeadersText !== "" ||
++          nextDraft.httpBody !== "" ||
++          nextDraft.timeoutSeconds !== ""),
++    );
++    setFormError(null);
++    setEditorTestResult(null);
++    setEditorOpen(true);
++  };
++
++  const handleToggleEnabled = async (hook: NotificationHook, enabled: boolean) => {
++    const next = hooks.map((item) => (item.id === hook.id ? { ...item, enabled } : item));
++    await saveNotificationHooks(next).catch(() => undefined);
++  };
++
++  const handleDuplicate = async (hook: NotificationHook) => {
++    const copy = duplicateNotificationHook(hook, newHookId());
++    const index = hooks.findIndex((item) => item.id === hook.id);
++    const next = [...hooks];
++    next.splice(index + 1, 0, copy);
++    await saveNotificationHooks(next).catch(() => undefined);
++  };
++
++  const handleDelete = async (hookId: string) => {
++    const next = hooks.filter((item) => item.id !== hookId);
++    await saveNotificationHooks(next).catch(() => undefined);
++  };
++
++  const handleTestExisting = async (hook: NotificationHook) => {
++    setTestingId(hook.id);
++    try {
++      await testNotificationHook(hook);
++    } finally {
++      setTestingId((current) => (current === hook.id ? null : current));
++    }
++  };
++
++  const handleTestDraft = async () => {
++    const parsed = draftToNotificationHook(draft, editingHookId ?? "draft-test");
++    if ("error" in parsed) {
++      setFormError(parsed.error);
++      return;
++    }
++    setFormError(null);
++    setEditorTesting(true);
++    try {
++      const result = await testNotificationHook(parsed.hook);
++      setEditorTestResult(result);
++    } finally {
++      setEditorTesting(false);
++    }
++  };
++
++  const handleSave = async () => {
++    const id = editingHookId ?? newHookId();
++    const parsed = draftToNotificationHook(draft, id);
++    if ("error" in parsed) {
++      setFormError(parsed.error);
++      return;
++    }
++    setFormError(null);
++    setSaving(true);
++    try {
++      const next =
++        editingHookId !== null
++          ? hooks.map((item) => (item.id === editingHookId ? parsed.hook : item))
++          : [...hooks, parsed.hook];
++      await saveNotificationHooks(next);
++      setEditorOpen(false);
++    } catch (error) {
++      setFormError(error instanceof Error ? error.message : gt`Could not save notification hook.`);
++    } finally {
++      setSaving(false);
++    }
++  };
++
++  return (
++    <>
++      <SettingsRow
++        {...searchableSetting("notification-hooks")}
++        description={gt`Run HTTP requests or local shell commands when threads finish, fail, or need input. Stored locally for this desktop app.`}
++        control={
++          <Button size="sm" variant="outline" onClick={openCreate}>
++            <PlusIcon className="size-3.5" />
++            {gt`Add hook`}
++          </Button>
++        }
++      />
++
++      {hooks.length > 0 ? (
++        <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-card/40">
++          {hooks.map((hook) => {
++            const result = lastResults[hook.id];
++            const isTesting = testingId === hook.id;
++            return (
++              <div
++                key={hook.id}
++                className="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
++              >
++                <div className="min-w-0 flex-1 space-y-1">
++                  <div className="flex flex-wrap items-center gap-2">
++                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground text-sm">
++                      {hook.action.type === "http" ? (
++                        <GlobeIcon className="size-3.5 text-muted-foreground" />
++                      ) : (
++                        <TerminalIcon className="size-3.5 text-muted-foreground" />
++                      )}
++                      <span className="truncate">{hook.name}</span>
++                    </span>
++                    <span className="text-muted-foreground text-xs">
++                      {m(WHEN_LABELS[hook.when])}
++                    </span>
++                  </div>
++                  <div className="truncate font-mono text-muted-foreground text-xs">
++                    {formatHookTargetSummary(hook)}
++                  </div>
++                  <div className="flex flex-wrap items-center gap-1.5">
++                    {hook.events.map((event) => (
++                      <span
++                        key={event}
++                        className="rounded bg-muted/70 px-1.5 py-0.5 text-2xs text-muted-foreground"
++                      >
++                        {m(EVENT_LABELS[event])}
++                      </span>
++                    ))}
++                    {result ? (
++                      result.error ? (
++                        <Tooltip>
++                          <TooltipTrigger
++                            render={
++                              <span
++                                className={cn(
++                                  "ml-1 inline-flex items-center gap-1 text-2xs",
++                                  result.ok ? "text-success-foreground" : "text-destructive",
++                                )}
++                              />
++                            }
++                          >
++                            {result.ok ? (
++                              <CheckCircle2Icon className="size-3 shrink-0" />
++                            ) : (
++                              <XCircleIcon className="size-3 shrink-0" />
++                            )}
++                            <span className="max-w-56 truncate">
++                              {formatExecutionResultSummary(result)}
++                            </span>
++                          </TooltipTrigger>
++                          <TooltipPopup>{result.error}</TooltipPopup>
++                        </Tooltip>
++                      ) : (
++                        <span
++                          className={cn(
++                            "ml-1 inline-flex items-center gap-1 text-2xs",
++                            result.ok ? "text-success-foreground" : "text-destructive",
++                          )}
++                        >
++                          {result.ok ? (
++                            <CheckCircle2Icon className="size-3 shrink-0" />
++                          ) : (
++                            <XCircleIcon className="size-3 shrink-0" />
++                          )}
++                          <span className="max-w-56 truncate">
++                            {formatExecutionResultSummary(result)}
++                          </span>
++                        </span>
++                      )
++                    ) : null}
++                  </div>
++                </div>
++
++                <div className="flex shrink-0 items-center gap-1">
++                  <Button
++                    size="xs"
++                    variant="ghost"
++                    disabled={isTesting}
++                    onClick={() => void handleTestExisting(hook)}
++                    aria-label={gt`Test hook`}
++                  >
++                    {isTesting ? <Spinner className="size-3" /> : <PlayIcon className="size-3" />}
++                    {gt`Test`}
++                  </Button>
++                  <Button
++                    size="icon-xs"
++                    variant="ghost"
++                    onClick={() => void handleDuplicate(hook)}
++                    aria-label={gt`Duplicate hook`}
++                  >
++                    <CopyIcon className="size-3.5" />
++                  </Button>
++                  <Button
++                    size="icon-xs"
++                    variant="ghost"
++                    onClick={() => openEdit(hook)}
++                    aria-label={gt`Edit hook`}
++                  >
++                    <PencilIcon className="size-3.5" />
++                  </Button>
++                  <Button
++                    size="icon-xs"
++                    variant="ghost"
++                    onClick={() => void handleDelete(hook.id)}
++                    aria-label={gt`Delete hook`}
++                  >
++                    <Trash2Icon className="size-3.5" />
++                  </Button>
++                  <Switch
++                    className="ml-1"
++                    checked={hook.enabled}
++                    onCheckedChange={(checked) => void handleToggleEnabled(hook, checked)}
++                    aria-label={hook.name}
++                  />
++                </div>
++              </div>
++            );
++          })}
++        </div>
++      ) : null}
++
++      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
++        <DialogPopup className="max-w-lg">
++          <DialogHeader>
++            <DialogTitle>
++              {editingHookId !== null ? gt`Edit notification hook` : gt`Add notification hook`}
++            </DialogTitle>
++            <DialogDescription>
++              {gt`Runs locally on this device for notifications from any connected environment.`}
++            </DialogDescription>
++          </DialogHeader>
++
++          <DialogPanel>
++            <div className="space-y-4">
++              <div className="space-y-1.5">
++                <label className="font-medium text-foreground text-xs" htmlFor="hook-name-input">
++                  {gt`Name`}
++                </label>
++                <Input
++                  id="hook-name-input"
++                  value={draft.name}
++                  onChange={(event) => setDraft({ ...draft, name: event.target.value })}
++                  placeholder={gt`Notify on completion`}
++                />
++              </div>
++
++              <div className="space-y-1.5">
++                <span className="font-medium text-foreground text-xs">{gt`Events`}</span>
++                <div className="flex flex-wrap gap-1.5">
++                  {NOTIFICATION_HOOK_EVENTS.map((event) => {
++                    const selected = draft.events.includes(event);
++                    return (
++                      <button
++                        key={event}
++                        type="button"
++                        onClick={() =>
++                          setDraft({ ...draft, events: toggleDraftEvent(draft.events, event) })
++                        }
++                        className={cn(
++                          "cursor-pointer rounded-md border px-2.5 py-1 text-xs transition-colors",
++                          selected
++                            ? "border-primary bg-primary/12 font-medium text-foreground"
++                            : "border-border bg-background text-muted-foreground hover:text-foreground",
++                        )}
++                      >
++                        {m(EVENT_LABELS[event])}
++                      </button>
++                    );
++                  })}
++                </div>
++              </div>
++
++              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
++                <div className="space-y-1.5">
++                  <span className="font-medium text-foreground text-xs">{gt`Action`}</span>
++                  <div className="grid grid-cols-2 gap-1 rounded-md border border-border bg-muted/40 p-0.5">
++                    <button
++                      type="button"
++                      onClick={() => setDraft({ ...draft, actionType: "http" })}
++                      className={cn(
++                        "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded px-2 py-1 text-xs transition-colors",
++                        draft.actionType === "http"
++                          ? "bg-background font-medium text-foreground shadow-xs"
++                          : "text-muted-foreground hover:text-foreground",
++                      )}
++                    >
++                      <GlobeIcon className="size-3.5" />
++                      {gt`HTTP`}
++                    </button>
++                    <button
++                      type="button"
++                      onClick={() => setDraft({ ...draft, actionType: "command" })}
++                      className={cn(
++                        "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded px-2 py-1 text-xs transition-colors",
++                        draft.actionType === "command"
++                          ? "bg-background font-medium text-foreground shadow-xs"
++                          : "text-muted-foreground hover:text-foreground",
++                      )}
++                    >
++                      <TerminalIcon className="size-3.5" />
++                      {gt`Shell`}
++                    </button>
++                  </div>
++                </div>
++
++                <div className="space-y-1.5">
++                  <span className="font-medium text-foreground text-xs">{gt`When`}</span>
++                  <Select
++                    value={draft.when}
++                    onValueChange={(value) => {
++                      if (value === "always" || value === "not-viewing" || value === "unfocused") {
++                        setDraft({ ...draft, when: value });
++                      }
++                    }}
++                  >
++                    <SelectTrigger size="sm" aria-label={gt`When to run`}>
++                      <SelectValue>{m(WHEN_LABELS[draft.when])}</SelectValue>
++                    </SelectTrigger>
++                    <SelectPopup align="start">
++                      {(
++                        Object.entries(WHEN_LABELS) as Array<[NotificationHookWhen, string | Msg]>
++                      ).map(([value, label]) => (
++                        <SelectItem key={value} hideIndicator value={value}>
++                          {m(label)}
++                        </SelectItem>
++                      ))}
++                    </SelectPopup>
++                  </Select>
++                </div>
++              </div>
++
++              {draft.actionType === "http" ? (
++                <div className="space-y-3">
++                  <div className="flex gap-2">
++                    <div className="w-24 shrink-0">
++                      <Select
++                        value={draft.httpMethod}
++                        onValueChange={(value) => {
++                          if (value === "GET" || value === "POST") {
++                            setDraft({ ...draft, httpMethod: value });
++                            if (value === "POST") setAdvancedOpen(true);
++                          }
++                        }}
++                      >
++                        <SelectTrigger size="sm" aria-label={gt`HTTP method`}>
++                          <SelectValue>{draft.httpMethod}</SelectValue>
++                        </SelectTrigger>
++                        <SelectPopup align="start">
++                          {(["GET", "POST"] as ReadonlyArray<NotificationHookHttpMethod>).map(
++                            (method) => (
++                              <SelectItem key={method} hideIndicator value={method}>
++                                {method}
++                              </SelectItem>
++                            ),
++                          )}
++                        </SelectPopup>
++                      </Select>
++                    </div>
++                    <Input
++                      className="flex-1"
++                      size="sm"
++                      value={draft.httpUrl}
++                      onChange={(event) => setDraft({ ...draft, httpUrl: event.target.value })}
++                      placeholder="https://example.com/webhook"
++                      aria-label={gt`URL`}
++                    />
++                  </div>
++
++                  <button
++                    type="button"
++                    onClick={() => setAdvancedOpen((open) => !open)}
++                    className="inline-flex cursor-pointer items-center gap-1 text-muted-foreground text-xs hover:text-foreground"
++                  >
++                    {advancedOpen ? (
++                      <ChevronDownIcon className="size-3.5" />
++                    ) : (
++                      <ChevronRightIcon className="size-3.5" />
++                    )}
++                    {gt`Advanced (headers, body, timeout)`}
++                  </button>
++
++                  {advancedOpen ? (
++                    <div className="space-y-3 rounded-md border border-border/70 bg-muted/20 p-3">
++                      <div className="space-y-1">
++                        <label
++                          className="font-medium text-foreground text-xs"
++                          htmlFor="hook-headers-input"
++                        >
++                          {gt`Headers (one "Name: value" per line)`}
++                        </label>
++                        <Textarea
++                          id="hook-headers-input"
++                          rows={2}
++                          size="sm"
++                          value={draft.httpHeadersText}
++                          onChange={(event) =>
++                            setDraft({ ...draft, httpHeadersText: event.target.value })
++                          }
++                          placeholder={gt`Authorization: Bearer token`}
++                        />
++                      </div>
++
++                      {draft.httpMethod === "POST" ? (
++                        <div className="space-y-1">
++                          <label
++                            className="font-medium text-foreground text-xs"
++                            htmlFor="hook-body-input"
++                          >
++                            {gt`Body (leave blank for default JSON payload)`}
++                          </label>
++                          <Textarea
++                            id="hook-body-input"
++                            rows={3}
++                            size="sm"
++                            value={draft.httpBody}
++                            onChange={(event) =>
++                              setDraft({ ...draft, httpBody: event.target.value })
++                            }
++                            placeholder={gt`Leave blank to send the event JSON`}
++                          />
++                        </div>
++                      ) : null}
++
++                      <div className="space-y-1">
++                        <label
++                          className="font-medium text-foreground text-xs"
++                          htmlFor="hook-timeout-input"
++                        >
++                          {gt`Timeout in seconds (optional, default 5s)`}
++                        </label>
++                        <Input
++                          id="hook-timeout-input"
++                          type="number"
++                          min={0.5}
++                          max={60}
++                          step={0.5}
++                          size="sm"
++                          className="w-32"
++                          value={draft.timeoutSeconds}
++                          onChange={(event) =>
++                            setDraft({ ...draft, timeoutSeconds: event.target.value })
++                          }
++                          placeholder="5"
++                        />
++                      </div>
++
++                      <p className="text-2xs text-muted-foreground">
++                        {gt`Placeholders:`}{" "}
++                        <code className="font-mono">
++                          {
++                            "{{event}}, {{title}}, {{threadId}}, {{threadTitle}}, {{projectName}}, {{environmentName}}"
++                          }
++                        </code>
++                      </p>
++                    </div>
++                  ) : null}
++                </div>
++              ) : (
++                <div className="space-y-3">
++                  <div className="space-y-1.5">
++                    <label
++                      className="font-medium text-foreground text-xs"
++                      htmlFor="hook-command-input"
++                    >
++                      {gt`Shell command`}
++                    </label>
++                    <Textarea
++                      id="hook-command-input"
++                      rows={3}
++                      size="sm"
++                      value={draft.command}
++                      onChange={(event) => setDraft({ ...draft, command: event.target.value })}
++                      placeholder={gt`/path/to/notify-hook.sh`}
++                    />
++                    <p className="text-2xs text-muted-foreground">
++                      {gt`Receives the JSON payload on stdin and env vars F3_HOOK_EVENT, F3_HOOK_TITLE, F3_THREAD_ID, F3_THREAD_TITLE, F3_PROJECT_NAME, F3_ENVIRONMENT_NAME.`}
++                    </p>
++                  </div>
++
++                  <div className="space-y-1">
++                    <label
++                      className="font-medium text-foreground text-xs"
++                      htmlFor="hook-cmd-timeout-input"
++                    >
++                      {gt`Timeout in seconds (optional, default 10s)`}
++                    </label>
++                    <Input
++                      id="hook-cmd-timeout-input"
++                      type="number"
++                      min={0.5}
++                      max={60}
++                      step={0.5}
++                      size="sm"
++                      className="w-32"
++                      value={draft.timeoutSeconds}
++                      onChange={(event) =>
++                        setDraft({ ...draft, timeoutSeconds: event.target.value })
++                      }
++                      placeholder="10"
++                    />
++                  </div>
++                </div>
++              )}
++
++              {formError ? <p className="text-destructive text-xs">{formError}</p> : null}
++
++              {editorTestResult ? (
++                <div
++                  className={cn(
++                    "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs",
++                    editorTestResult.ok
++                      ? "border-success/30 bg-success/10 text-success-foreground"
++                      : "border-destructive/30 bg-destructive/10 text-destructive",
++                  )}
++                >
++                  {editorTestResult.ok ? (
++                    <CheckCircle2Icon className="size-3.5 shrink-0" />
++                  ) : (
++                    <XCircleIcon className="size-3.5 shrink-0" />
++                  )}
++                  <span className="break-all">
++                    {formatExecutionResultSummary(editorTestResult)}
++                  </span>
++                </div>
++              ) : null}
++            </div>
++          </DialogPanel>
++
++          <DialogFooter className="flex-row items-center justify-between">
++            <Button
++              size="sm"
++              variant="outline"
++              disabled={editorTesting || saving}
++              onClick={() => void handleTestDraft()}
++            >
++              {editorTesting ? <Spinner className="size-3.5" /> : <PlayIcon className="size-3.5" />}
++              {gt`Test`}
++            </Button>
++            <div className="flex items-center gap-2">
++              <Button size="sm" variant="ghost" onClick={() => setEditorOpen(false)}>
++                {gt`Cancel`}
++              </Button>
++              <Button size="sm" disabled={saving} onClick={() => void handleSave()}>
++                {saving ? <Spinner className="size-3.5" /> : null}
++                {gt`Save`}
++              </Button>
++            </div>
++          </DialogFooter>
++        </DialogPopup>
++      </Dialog>
++    </>
++  );
++}
+diff --git a/apps/web/src/components/settings/SettingsPanels.tsx b/apps/web/src/components/settings/SettingsPanels.tsx
+index f6fa73824..034c58a83 100644
+--- a/apps/web/src/components/settings/SettingsPanels.tsx
++++ b/apps/web/src/components/settings/SettingsPanels.tsx
+@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { m as resolveMessage } from "~/i18n/messages";
+ import { useAtomValue } from "@effect/atom-react";
+ import { NotificationSettings } from "./NotificationSettings";
++import { NotificationHooksSettings } from "./NotificationHooksSettings";
+ import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
+ import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+ import { PRIVACY_POLICY_URL } from "../../legalLinks";
+@@ -906,6 +907,7 @@ export function GeneralSettingsPanel() {
+             />
+           }
+         />
++        <NotificationHooksSettings />
+       </SettingsSection>
+ 
+       <SettingsSection id="sidebar" title={gt`Sidebar`}>
+diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
+index e1a057386..180923428 100644
+--- a/apps/web/src/components/settings/settingsSearch.ts
++++ b/apps/web/src/components/settings/settingsSearch.ts
+@@ -853,6 +853,15 @@ const SETTINGS_SEARCH_ITEMS = [
+     to: "/settings/general",
+     searchTerms: [msg("notification toast popup completion input approval failure")],
+   },
++  {
++    id: "notification-hooks",
++    title: msg("Notification hooks"),
++    to: "/settings/general",
++    desktopOnly: true,
++    searchTerms: [
++      msg("notification hook webhook http command shell script completion approval input"),
++    ],
++  },
+   {
+     id: "language",
+     title: msg("Language"),
+diff --git a/apps/web/src/notificationHooksStore.ts b/apps/web/src/notificationHooksStore.ts
+new file mode 100644
+index 000000000..1d413339f
+--- /dev/null
++++ b/apps/web/src/notificationHooksStore.ts
+@@ -0,0 +1,112 @@
++import type {
++  NotificationHook,
++  NotificationHookExecutionResult,
++  NotificationHookFirePayload,
++  NotificationHooksState,
++} from "@t3tools/contracts";
++import { useSyncExternalStore } from "react";
++
++const EMPTY_STATE: NotificationHooksState = {
++  hooks: [],
++  lastResults: {},
++};
++
++let currentState: NotificationHooksState = EMPTY_STATE;
++let hydrated = false;
++let hydratePromise: Promise<void> | null = null;
++let bridgeSubscribed = false;
++const listeners = new Set<() => void>();
++
++function emit(): void {
++  for (const listener of listeners) {
++    listener();
++  }
++}
++
++function setState(next: NotificationHooksState): void {
++  currentState = next;
++  hydrated = true;
++  emit();
++}
++
++export function isNotificationHooksSupported(): boolean {
++  return (
++    typeof window !== "undefined" &&
++    typeof window.desktopBridge?.getNotificationHooks === "function"
++  );
++}
++
++export function ensureNotificationHooksHydrated(): Promise<void> {
++  if (!isNotificationHooksSupported()) return Promise.resolve();
++  const bridge = window.desktopBridge;
++  if (!bridge) return Promise.resolve();
++  if (!bridgeSubscribed && typeof bridge.onNotificationHooksChanged === "function") {
++    bridgeSubscribed = true;
++    bridge.onNotificationHooksChanged((next) => {
++      setState(next);
++    });
++  }
++  if (hydrated) return Promise.resolve();
++  if (!hydratePromise) {
++    hydratePromise = bridge.getNotificationHooks!()
++      .then((next) => {
++        setState(next);
++      })
++      .catch(() => {
++        hydrated = true;
++      })
++      .finally(() => {
++        hydratePromise = null;
++      });
++  }
++  return hydratePromise;
++}
++
++export function getNotificationHooksState(): NotificationHooksState {
++  return currentState;
++}
++
++export function hasEnabledNotificationHooks(): boolean {
++  return currentState.hooks.some((hook) => hook.enabled);
++}
++
++export function subscribeNotificationHooks(listener: () => void): () => void {
++  listeners.add(listener);
++  void ensureNotificationHooksHydrated();
++  return () => {
++    listeners.delete(listener);
++  };
++}
++
++export function useNotificationHooksState(): NotificationHooksState {
++  return useSyncExternalStore(
++    subscribeNotificationHooks,
++    getNotificationHooksState,
++    () => EMPTY_STATE,
++  );
++}
++
++export async function saveNotificationHooks(
++  hooks: ReadonlyArray<NotificationHook>,
++): Promise<NotificationHooksState> {
++  const save = window.desktopBridge?.saveNotificationHooks;
++  if (!save) return currentState;
++  const next = await save(hooks);
++  setState(next);
++  return next;
++}
++
++export async function testNotificationHook(
++  hook: NotificationHook,
++): Promise<NotificationHookExecutionResult | null> {
++  const test = window.desktopBridge?.testNotificationHook;
++  if (!test) return null;
++  return test(hook);
++}
++
++export function fireNotificationHooks(payload: NotificationHookFirePayload): void {
++  if (!hasEnabledNotificationHooks()) return;
++  const fire = window.desktopBridge?.fireNotificationHooks;
++  if (!fire) return;
++  void fire(payload).catch(() => undefined);
++}
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index 4f66988d0..2b11c5e5d 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -82,3 +82,4 @@ export * from "./settingsSecretValue.ts";
+ export * from "./clientRpcPermissions.ts";
+ 
+ export * from "./readAloud.ts";
++export * from "./notificationHooks.ts";
+diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
+index 2014017f7..4d148d091 100644
+--- a/packages/contracts/src/ipc.ts
++++ b/packages/contracts/src/ipc.ts
+@@ -21,6 +21,12 @@ import type {
+   DesktopAppActivationRequest,
+   DesktopAppActivationResponse,
+ } from "./desktopAppActivation.ts";
++import type {
++  NotificationHook,
++  NotificationHookExecutionResult,
++  NotificationHookFirePayload,
++  NotificationHooksState,
++} from "./notificationHooks.ts";
+ 
+ export interface ContextMenuItem<T extends string = string> {
+   id: T;
+@@ -1200,6 +1206,13 @@ export interface DesktopBridge {
+   restartAudioService?: () => Promise<boolean>;
+   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
+   onNotificationBadgeClear: (listener: () => void) => () => void;
++  getNotificationHooks?: () => Promise<NotificationHooksState>;
++  saveNotificationHooks?: (
++    hooks: ReadonlyArray<NotificationHook>,
++  ) => Promise<NotificationHooksState>;
++  fireNotificationHooks?: (payload: NotificationHookFirePayload) => Promise<void>;
++  testNotificationHook?: (hook: NotificationHook) => Promise<NotificationHookExecutionResult>;
++  onNotificationHooksChanged?: (listener: (state: NotificationHooksState) => void) => () => void;
+   onTrackpadScrollBegin: (listener: () => void) => () => void;
+   onTrackpadScrollEnd: (listener: () => void) => () => void;
+   /**
+diff --git a/packages/contracts/src/notificationHooks.ts b/packages/contracts/src/notificationHooks.ts
+new file mode 100644
+index 000000000..79fef3601
+--- /dev/null
++++ b/packages/contracts/src/notificationHooks.ts
+@@ -0,0 +1,88 @@
++import * as Schema from "effect/Schema";
++
++export const NOTIFICATION_HOOK_EVENTS = [
++  "completion",
++  "approval",
++  "input",
++  "failed",
++  "limited",
++  "request",
++] as const;
++
++export const NotificationHookEventSchema = Schema.Literals(NOTIFICATION_HOOK_EVENTS);
++export type NotificationHookEvent = typeof NotificationHookEventSchema.Type;
++
++export const NotificationHookWhenSchema = Schema.Literals(["always", "not-viewing", "unfocused"]);
++export type NotificationHookWhen = typeof NotificationHookWhenSchema.Type;
++
++export const NotificationHookHttpMethodSchema = Schema.Literals(["GET", "POST"]);
++export type NotificationHookHttpMethod = typeof NotificationHookHttpMethodSchema.Type;
++
++export const NotificationHookHttpActionSchema = Schema.Struct({
++  type: Schema.Literal("http"),
++  method: NotificationHookHttpMethodSchema,
++  url: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(2_048)),
++  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
++  body: Schema.optional(Schema.String.check(Schema.isMaxLength(32_768))),
++});
++export type NotificationHookHttpAction = typeof NotificationHookHttpActionSchema.Type;
++
++export const NotificationHookCommandActionSchema = Schema.Struct({
++  type: Schema.Literal("command"),
++  command: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(4_096)),
++});
++export type NotificationHookCommandAction = typeof NotificationHookCommandActionSchema.Type;
++
++export const NotificationHookActionSchema = Schema.Union([
++  NotificationHookHttpActionSchema,
++  NotificationHookCommandActionSchema,
++]);
++export type NotificationHookAction = typeof NotificationHookActionSchema.Type;
++
++export const NotificationHookSchema = Schema.Struct({
++  id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(128)),
++  name: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(128)),
++  enabled: Schema.Boolean,
++  events: Schema.Array(NotificationHookEventSchema).check(Schema.isMinLength(1)),
++  when: NotificationHookWhenSchema,
++  action: NotificationHookActionSchema,
++  timeoutMs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 500, maximum: 60_000 }))),
++});
++export type NotificationHook = typeof NotificationHookSchema.Type;
++
++export const NotificationHooksConfigSchema = Schema.Struct({
++  hooks: Schema.Array(NotificationHookSchema),
++});
++export type NotificationHooksConfig = typeof NotificationHooksConfigSchema.Type;
++
++export const NotificationHookFirePayloadSchema = Schema.Struct({
++  event: NotificationHookEventSchema,
++  title: Schema.String.check(Schema.isMaxLength(512)),
++  threadId: Schema.String.check(Schema.isMaxLength(256)),
++  threadTitle: Schema.String.check(Schema.isMaxLength(512)),
++  environmentId: Schema.String.check(Schema.isMaxLength(256)),
++  environmentName: Schema.NullOr(Schema.String.check(Schema.isMaxLength(256))),
++  projectId: Schema.NullOr(Schema.String.check(Schema.isMaxLength(256))),
++  projectName: Schema.NullOr(Schema.String.check(Schema.isMaxLength(256))),
++  isWindowFocused: Schema.Boolean,
++  isViewingThread: Schema.Boolean,
++  occurredAt: Schema.String.check(Schema.isMaxLength(64)),
++});
++export type NotificationHookFirePayload = typeof NotificationHookFirePayloadSchema.Type;
++
++export const NotificationHookExecutionResultSchema = Schema.Struct({
++  hookId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(128)),
++  ok: Schema.Boolean,
++  durationMs: Schema.Number,
++  statusCode: Schema.optional(Schema.Number),
++  exitCode: Schema.optional(Schema.NullOr(Schema.Number)),
++  error: Schema.optional(Schema.String),
++  occurredAt: Schema.String.check(Schema.isMaxLength(64)),
++});
++export type NotificationHookExecutionResult = typeof NotificationHookExecutionResultSchema.Type;
++
++export const NotificationHooksStateSchema = Schema.Struct({
++  hooks: Schema.Array(NotificationHookSchema),
++  lastResults: Schema.Record(Schema.String, NotificationHookExecutionResultSchema),
++});
++export type NotificationHooksState = typeof NotificationHooksStateSchema.Type;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 12:13:25 +0100
-Subject: [PATCH 7/7] feat(web): filter the sidebar by environment with chips
+Subject: [PATCH] feat(web): filter the sidebar by environment with chips
 
 With linked environments, the sidebar mixes every machine's threads.
 Chips under the sidebar header now narrow it: click one to show only
@@ -21,9 +21,9 @@ Ported from T4 Code (imetn/t4code, MIT), without its Working shelf and
 environment label.
 ---
  apps/web/src/commandPaletteBus.ts             |   7 +-
- .../CommandPalette.browser.test.tsx           |  18 ++
+ .../CommandPalette.browser.test.tsx           |  79 ++++++
  .../src/components/CommandPalette.logic.ts    |  14 +-
- apps/web/src/components/CommandPalette.tsx    |  28 +-
+ apps/web/src/components/CommandPalette.tsx    |  31 ++-
  apps/web/src/components/Sidebar.logic.test.ts |  28 +-
  apps/web/src/components/Sidebar.logic.ts      |  26 ++
  apps/web/src/components/Sidebar.tsx           | 196 ++++++++++++--
@@ -42,7 +42,7 @@ environment label.
  apps/web/src/i18n/translations/zh.json        |   5 +-
  apps/web/src/uiStateStore.test.ts             |   6 +
  apps/web/src/uiStateStore.ts                  |  34 +++
- 22 files changed, 635 insertions(+), 47 deletions(-)
+ 22 files changed, 699 insertions(+), 47 deletions(-)
  create mode 100644 apps/web/src/components/sidebar/SidebarEnvironmentFilter.tsx
 
 diff --git a/apps/web/src/commandPaletteBus.ts b/apps/web/src/commandPaletteBus.ts
@@ -71,10 +71,63 @@ index 7032c1a7a..bdb859697 100644
      dispatchCommandPalette({
        _tag: "OpenAddProject",
 diff --git a/apps/web/src/components/CommandPalette.browser.test.tsx b/apps/web/src/components/CommandPalette.browser.test.tsx
-index 391e398eb..5716a31dd 100644
+index 391e398eb..a781abcfa 100644
 --- a/apps/web/src/components/CommandPalette.browser.test.tsx
 +++ b/apps/web/src/components/CommandPalette.browser.test.tsx
-@@ -184,6 +184,24 @@ describe("CommandPalette open intents", () => {
+@@ -16,6 +16,8 @@ const entities = vi.hoisted(() => ({
+   threads: [] as ReadonlyArray<Thread>,
+   activeThread: undefined as Thread | undefined,
+   handleNewThread: vi.fn(async () => undefined),
++  scratchRoots: {} as Record<string, string | null>,
++  startScratchThread: vi.fn(async () => undefined),
+ }));
+ vi.mock("../state/server", async (original) => {
+   const actual = await original<typeof import("../state/server")>();
+@@ -42,6 +44,34 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
+     }),
+   };
+ });
++vi.mock("../hooks/useScratchProject", async (original) => {
++  const actual = await original<typeof import("../hooks/useScratchProject")>();
++  const { AtomRegistry } = await import("effect/reactivity");
++  const registry = AtomRegistry.make();
++  return {
++    ...actual,
++    useScratchProject: () => {
++      const environments = Object.entries(entities.scratchRoots).map(
++        ([environmentId, scratchWorkspaceRoot]) =>
++          ({
++            environmentId: environmentId as EnvironmentId,
++            connection: { phase: "connected" },
++            serverConfig: { scratchWorkspaceRoot },
++          }) as never,
++      );
++      return {
++        ...actual.createScratchProjectActions({
++          environments: () => environments,
++          primaryEnvironmentId: () =>
++            "local" in entities.scratchRoots ? ("local" as EnvironmentId) : null,
++          registry,
++          handleNewThread: entities.handleNewThread as never,
++        }),
++        startScratchThread: entities.startScratchThread,
++      };
++    },
++  };
++});
+ vi.mock("../state/entities", async (original) => ({
+   ...(await original<typeof import("../state/entities")>()),
+   useProjects: () => entities.projects,
+@@ -57,6 +87,8 @@ function setup(state: Partial<typeof entities> = {}) {
+   entities.threads = state.threads ?? [];
+   entities.activeThread = state.activeThread;
+   entities.handleNewThread.mockClear();
++  entities.scratchRoots = state.scratchRoots ?? {};
++  entities.startScratchThread.mockClear();
+ }
+ 
+ function makeProject(title: string): Project {
+@@ -184,6 +216,53 @@ describe("CommandPalette open intents", () => {
      expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
    });
  
@@ -94,6 +147,35 @@ index 391e398eb..5716a31dd 100644
 +        projectId: ProjectId.make("remote-api"),
 +      }),
 +    );
++  });
++
++  it("starts No project on the chosen environment instead of the primary one", async () => {
++    const remote = { ...makeProject("remote-api"), environmentId: EnvironmentId.make("remote") };
++    setup({
++      projects: [makeProject("server"), remote],
++      scratchRoots: { local: "/local/scratch", remote: "/remote/scratch" },
++    });
++    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
++
++    openCommandPalette({ open: "new-thread-in", environmentId: EnvironmentId.make("remote") });
++    await page.getByRole("option", { name: /^No project/ }).click();
++
++    await vi.waitFor(() =>
++      expect(entities.startScratchThread).toHaveBeenCalledWith(EnvironmentId.make("remote")),
++    );
++  });
++
++  it("hides No project when the chosen environment has no scratch root", async () => {
++    const remote = { ...makeProject("remote-api"), environmentId: EnvironmentId.make("remote") };
++    setup({
++      projects: [makeProject("server"), remote],
++      scratchRoots: { local: "/local/scratch", remote: null },
++    });
++    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
++
++    openCommandPalette({ open: "new-thread-in", environmentId: EnvironmentId.make("remote") });
++    await expect.element(page.getByRole("option", { name: /remote-api/ })).toBeVisible();
++    await expect.element(page.getByRole("option", { name: /^No project/ })).not.toBeInTheDocument();
 +  });
 +
    it("shows the environment label on scratch threads without a project", async () => {
@@ -139,7 +221,7 @@ index 9e0558ee4..478d80a7f 100644
        return openWithIntent({ kind: "change-theme" });
    }
 diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
-index 0168e41fb..084e68234 100644
+index 0168e41fb..cbbc09c5a 100644
 --- a/apps/web/src/components/CommandPalette.tsx
 +++ b/apps/web/src/components/CommandPalette.tsx
 @@ -750,8 +750,30 @@ function OpenCommandPaletteDialog(props: {
@@ -174,14 +256,17 @@ index 0168e41fb..084e68234 100644
      preferredProjectRef: contextualProjectRef,
    });
    const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
-@@ -919,7 +941,9 @@ function OpenCommandPaletteDialog(props: {
+@@ -919,7 +941,12 @@ function OpenCommandPaletteDialog(props: {
    const currentProjectEnvironmentId =
      activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
    const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
 -  const scratchTargetEnvironmentId = scratchEnvironmentId(currentProjectEnvironmentId);
-+  const scratchTargetEnvironmentId = scratchEnvironmentId(
-+    newThreadEnvironmentId ?? currentProjectEnvironmentId,
-+  );
++  const scratchTargetEnvironmentId =
++    newThreadEnvironmentId !== null
++      ? scratchWorkspaceRootFor(newThreadEnvironmentId) !== null
++        ? newThreadEnvironmentId
++        : null
++      : scratchEnvironmentId(currentProjectEnvironmentId);
    const supportsTriage = (environmentId: EnvironmentId | null) =>
      environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
        ?.environment.capabilities.triage === true;

@@ -143,7 +143,10 @@ jobs:
             apps/desktop/src/app/DesktopAppIdentity.test.ts \
             apps/desktop/src/app/DesktopSharedDataSwitch.test.ts \
             apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts \
+            apps/desktop/src/ipc/methods/notificationHooksRunner.test.ts \
+            apps/desktop/src/ipc/methods/notificationHooks.test.ts \
             apps/desktop/src/updates/UpstreamVersionCheck.test.ts \
+            apps/web/src/components/settings/NotificationHooksSettings.logic.test.ts \
             scripts/build-desktop-artifact.test.ts
 
       - name: Build the Windows resource monitor
