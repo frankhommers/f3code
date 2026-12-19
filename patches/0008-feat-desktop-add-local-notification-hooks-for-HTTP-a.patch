@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <frank.hommers@initialize.nl>
 Date: Sat, 12 Dec 2026 19:25:36 +0100
-Subject: [PATCH] feat(desktop): add local notification hooks for HTTP and
+Subject: [PATCH 8/8] feat(desktop): add local notification hooks for HTTP and
  shell actions
 
 Runs user-configured HTTP requests (GET/POST) or local shell commands
@@ -23,7 +23,7 @@ conditions, duplicate, inline test, and last execution status.
  apps/desktop/src/preload.ts                   |  17 +
  .../ThreadNotificationCoordinator.tsx         |  66 +-
  .../NotificationHooksSettings.logic.test.ts   | 127 ++++
- .../NotificationHooksSettings.logic.ts        | 234 ++++++
+ .../NotificationHooksSettings.logic.ts        | 232 ++++++
  .../settings/NotificationHooksSettings.tsx    | 666 ++++++++++++++++++
  .../components/settings/SettingsPanels.tsx    |   2 +
  .../src/components/settings/settingsSearch.ts |   9 +
@@ -31,7 +31,7 @@ conditions, duplicate, inline test, and last execution status.
  packages/contracts/src/index.ts               |   1 +
  packages/contracts/src/ipc.ts                 |  13 +
  packages/contracts/src/notificationHooks.ts   |  88 +++
- 17 files changed, 2275 insertions(+), 2 deletions(-)
+ 17 files changed, 2273 insertions(+), 2 deletions(-)
  create mode 100644 apps/desktop/src/ipc/methods/notificationHooks.test.ts
  create mode 100644 apps/desktop/src/ipc/methods/notificationHooks.ts
  create mode 100644 apps/desktop/src/ipc/methods/notificationHooksRunner.test.ts
@@ -63,7 +63,7 @@ index b70247085..2fa47a045 100644
  
    yield* ipc.handle(AppActivationIpc.setReady);
 diff --git a/apps/desktop/src/ipc/channels.ts b/apps/desktop/src/ipc/channels.ts
-index a6834c186..b40913516 100644
+index 159cd1af2..2671c8540 100644
 --- a/apps/desktop/src/ipc/channels.ts
 +++ b/apps/desktop/src/ipc/channels.ts
 @@ -1,6 +1,11 @@
@@ -1038,12 +1038,12 @@ index 000000000..047fd8dbd
 +  );
 +};
 diff --git a/apps/desktop/src/preload.ts b/apps/desktop/src/preload.ts
-index 672644af4..f433160a4 100644
+index 8b11918b6..37303b6fd 100644
 --- a/apps/desktop/src/preload.ts
 +++ b/apps/desktop/src/preload.ts
-@@ -136,6 +136,23 @@ contextBridge.exposeInMainWorld("desktopBridge", {
-     ipcRenderer.on(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
-     return () => ipcRenderer.removeListener(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
+@@ -141,6 +141,23 @@ contextBridge.exposeInMainWorld("desktopBridge", {
+     ipcRenderer.on(IpcChannels.SYSTEM_RESUME_CHANNEL, handler);
+     return () => ipcRenderer.removeListener(IpcChannels.SYSTEM_RESUME_CHANNEL, handler);
    },
 +  getNotificationHooks: () => ipcRenderer.invoke(IpcChannels.GET_NOTIFICATION_HOOKS_CHANNEL),
 +  saveNotificationHooks: (hooks) =>
@@ -1066,7 +1066,7 @@ index 672644af4..f433160a4 100644
      const handler = () => listener();
      ipcRenderer.on(IpcChannels.TRACKPAD_SCROLL_BEGIN_CHANNEL, handler);
 diff --git a/apps/web/src/components/ThreadNotificationCoordinator.tsx b/apps/web/src/components/ThreadNotificationCoordinator.tsx
-index 4b208fd9c..2e7c92f48 100644
+index eb9805034..afa183380 100644
 --- a/apps/web/src/components/ThreadNotificationCoordinator.tsx
 +++ b/apps/web/src/components/ThreadNotificationCoordinator.tsx
 @@ -8,7 +8,12 @@ import {
@@ -1095,7 +1095,7 @@ index 4b208fd9c..2e7c92f48 100644
  
  interface NotificationState extends ThreadNotificationObservation {
    readonly raw: OrchestrationV2ThreadShell;
-@@ -209,6 +219,55 @@ export function startThreadNotifications(
+@@ -210,6 +220,55 @@ export function startThreadNotifications(
        );
      }
      const threadRef = { environmentId, threadId: thread.id };
@@ -1151,7 +1151,7 @@ index 4b208fd9c..2e7c92f48 100644
      // A thread watched in its own focused window needs no toast or OS notification.
      if (isThreadPopoutFocused(threadRef)) return;
      if (
-@@ -423,7 +482,8 @@ export function startThreadNotifications(
+@@ -440,7 +499,8 @@ export function startThreadNotifications(
  
    const syncEnvironments = () => {
      const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
@@ -1161,7 +1161,7 @@ index 4b208fd9c..2e7c92f48 100644
      if (!enabled) closeToasts(() => true);
      const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
      const activeIds = new Set(environmentIds);
-@@ -513,6 +573,7 @@ export function startThreadNotifications(
+@@ -533,6 +593,7 @@ export function startThreadNotifications(
      syncEnvironments();
    };
    const unsubscribeSettings = subscribeClientSettings(onSettings);
@@ -1169,7 +1169,7 @@ index 4b208fd9c..2e7c92f48 100644
    const unsubscribeEnvironmentIds = registry.subscribe(
      environmentSummaries.environmentIdsAtom,
      () => {
-@@ -530,6 +591,7 @@ export function startThreadNotifications(
+@@ -550,6 +611,7 @@ export function startThreadNotifications(
  
    return () => {
      unsubscribeSettings();
@@ -1312,10 +1312,10 @@ index 000000000..1d870bb2a
 +});
 diff --git a/apps/web/src/components/settings/NotificationHooksSettings.logic.ts b/apps/web/src/components/settings/NotificationHooksSettings.logic.ts
 new file mode 100644
-index 000000000..886bc64a0
+index 000000000..8f43a1cda
 --- /dev/null
 +++ b/apps/web/src/components/settings/NotificationHooksSettings.logic.ts
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,232 @@
 +import {
 +  NOTIFICATION_HOOK_EVENTS,
 +  type NotificationHook,
@@ -1324,9 +1324,7 @@ index 000000000..886bc64a0
 +  type NotificationHookHttpMethod,
 +  type NotificationHookWhen,
 +} from "@t3tools/contracts";
-+import { msg } from "gt-react";
-+
-+import { m } from "../../i18n/messages";
++import { mSource as m, msg } from "gt-react";
 +
 +export interface NotificationHookDraft {
 +  readonly name: string;
@@ -2223,18 +2221,18 @@ index 000000000..66ad1ecf8
 +  );
 +}
 diff --git a/apps/web/src/components/settings/SettingsPanels.tsx b/apps/web/src/components/settings/SettingsPanels.tsx
-index f6fa73824..034c58a83 100644
+index 7f736e269..3c4ee6c2f 100644
 --- a/apps/web/src/components/settings/SettingsPanels.tsx
 +++ b/apps/web/src/components/settings/SettingsPanels.tsx
 @@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
- import { m as resolveMessage } from "~/i18n/messages";
+ 
  import { useAtomValue } from "@effect/atom-react";
  import { NotificationSettings } from "./NotificationSettings";
 +import { NotificationHooksSettings } from "./NotificationHooksSettings";
  import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
  import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
- import { PRIVACY_POLICY_URL } from "../../legalLinks";
-@@ -906,6 +907,7 @@ export function GeneralSettingsPanel() {
+ import {
+@@ -895,6 +896,7 @@ export function GeneralSettingsPanel() {
              />
            }
          />
@@ -2243,10 +2241,10 @@ index f6fa73824..034c58a83 100644
  
        <SettingsSection id="sidebar" title={gt`Sidebar`}>
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index e1a057386..180923428 100644
+index c476598b2..e8355612a 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -853,6 +853,15 @@ const SETTINGS_SEARCH_ITEMS = [
+@@ -890,6 +890,15 @@ const SETTINGS_SEARCH_ITEMS = [
      to: "/settings/general",
      searchTerms: [msg("notification toast popup completion input approval failure")],
    },
@@ -2381,16 +2379,16 @@ index 000000000..1d413339f
 +  void fire(payload).catch(() => undefined);
 +}
 diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
-index 4f66988d0..2b11c5e5d 100644
+index f38bb856b..a6b83307f 100644
 --- a/packages/contracts/src/index.ts
 +++ b/packages/contracts/src/index.ts
-@@ -82,3 +82,4 @@ export * from "./settingsSecretValue.ts";
+@@ -83,3 +83,4 @@ export * from "./settingsSecretValue.ts";
  export * from "./clientRpcPermissions.ts";
  
  export * from "./readAloud.ts";
 +export * from "./notificationHooks.ts";
 diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
-index 2014017f7..4d148d091 100644
+index e63dbe452..8bea6f675 100644
 --- a/packages/contracts/src/ipc.ts
 +++ b/packages/contracts/src/ipc.ts
 @@ -21,6 +21,12 @@ import type {
@@ -2406,10 +2404,10 @@ index 2014017f7..4d148d091 100644
  
  export interface ContextMenuItem<T extends string = string> {
    id: T;
-@@ -1200,6 +1206,13 @@ export interface DesktopBridge {
-   restartAudioService?: () => Promise<boolean>;
+@@ -1206,6 +1212,13 @@ export interface DesktopBridge {
    setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
    onNotificationBadgeClear: (listener: () => void) => () => void;
+   onSystemResume: (listener: () => void) => () => void;
 +  getNotificationHooks?: () => Promise<NotificationHooksState>;
 +  saveNotificationHooks?: (
 +    hooks: ReadonlyArray<NotificationHook>,

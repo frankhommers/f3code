@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 12:08:45 +0100
-Subject: [PATCH 3/7] feat(server): no product analytics
+Subject: [PATCH 3/8] feat(server): no product analytics
 
 The server uses a disabled AnalyticsService that records and sends
 nothing, and the built-in ingest key and host are removed. OTLP traces
@@ -14,17 +14,17 @@ and metrics still go only to the endpoint you configure.
  4 files changed, 16 insertions(+), 89 deletions(-)
 
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index cffb7dfe3..8bc6116e0 100644
+index db50e19f3..316d4f760 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -923,7 +923,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+@@ -969,7 +969,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
    Layer.provideMerge(TraceDiagnostics.layer),
    Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
    // Layers memoize by reference, so this is the same policy the settings layer reads.
 -  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
 +  Layer.provideMerge(AnalyticsService.layerDisabled),
    Layer.provideMerge(layerExternalLauncher),
-   Layer.provideMerge(RemoteOpenTargets.layer),
+   Layer.provideMerge(RemoteOpenTargets.layer.pipe(Layer.provide(ProcessRunner.layer))),
    Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),
 diff --git a/apps/server/src/telemetry/AnalyticsService.ts b/apps/server/src/telemetry/AnalyticsService.ts
 index fda1e240e..cb7850960 100644
@@ -60,18 +60,18 @@ index fda1e240e..cb7850960 100644
 +  }),
 +);
 diff --git a/apps/web/src/components/settings/LabsSettingsPanel.tsx b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-index fb6b014e5..86edafbc5 100644
+index d6805f3ba..005ee722c 100644
 --- a/apps/web/src/components/settings/LabsSettingsPanel.tsx
 +++ b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-@@ -6,7 +6,6 @@ import {
- import { useAuth } from "@clerk/react";
- import { Link } from "@tanstack/react-router";
+@@ -8,7 +8,6 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+ import { FlaskConicalIcon } from "lucide-react";
+ import { useState } from "react";
  import {
 -  AgentFeedbackMode,
    DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
    GUEST_LINK_HOST_MAX_LENGTH,
    MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
-@@ -57,7 +56,6 @@ export function LabsSettingsPanel() {
+@@ -136,7 +135,6 @@ function LabsSettings() {
          <McpGatewayRow />
          <SimlockHostsRow />
          <FastWorktreeCheckoutRow />
@@ -79,7 +79,7 @@ index fb6b014e5..86edafbc5 100644
        </SettingsSection>
      </SettingsPageContainer>
    );
-@@ -265,9 +263,7 @@ function GuestLinkAddressRow() {
+@@ -388,9 +386,7 @@ function GuestLinkAddressRow() {
            size="sm"
            className="w-full sm:w-56"
            aria-label={"Guest link address"}
@@ -90,7 +90,7 @@ index fb6b014e5..86edafbc5 100644
            autoCapitalize="none"
            spellCheck={false}
            maxLength={GUEST_LINK_HOST_MAX_LENGTH}
-@@ -488,74 +484,3 @@ function FastWorktreeCheckoutRow() {
+@@ -611,74 +607,3 @@ function FastWorktreeCheckoutRow() {
      />
    );
  }
@@ -166,10 +166,10 @@ index fb6b014e5..86edafbc5 100644
 -  );
 -}
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index e8c6915dc..e1a057386 100644
+index 2d7fbfe9a..c476598b2 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -1153,16 +1153,6 @@ const SETTINGS_SEARCH_ITEMS = [
+@@ -1198,16 +1198,6 @@ const SETTINGS_SEARCH_ITEMS = [
        msg("Instrumented application I/O"),
      ],
    },

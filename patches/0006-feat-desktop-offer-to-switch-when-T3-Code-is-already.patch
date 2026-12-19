@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 11:31:40 +0100
-Subject: [PATCH 6/7] feat(desktop): offer to switch when T3 Code is already
+Subject: [PATCH 6/8] feat(desktop): offer to switch when T3 Code is already
  open
 
 F3 Code and T3 Code share one data folder, so only one of them can hold
@@ -21,21 +21,21 @@ where taskkill without /F asks it to close.
  create mode 100644 apps/desktop/src/app/DesktopSharedDataSwitch.ts
 
 diff --git a/apps/desktop/src/app/DesktopClerk.ts b/apps/desktop/src/app/DesktopClerk.ts
-index d2e18f7ee..ebdf5f01c 100644
+index 32d27a2e2..4828d254c 100644
 --- a/apps/desktop/src/app/DesktopClerk.ts
 +++ b/apps/desktop/src/app/DesktopClerk.ts
-@@ -20,6 +20,7 @@ import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/rela
+@@ -25,6 +25,7 @@ import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/rela
  import * as ElectronApp from "../electron/ElectronApp.ts";
  import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
  import * as ElectronWindow from "../electron/ElectronWindow.ts";
 +import * as DesktopSharedDataSwitch from "./DesktopSharedDataSwitch.ts";
  import * as DesktopUserData from "./DesktopUserData.ts";
  import * as DesktopEnvironment from "./DesktopEnvironment.ts";
- import * as DesktopWebLinks from "./DesktopWebLinks.ts";
-@@ -113,6 +114,14 @@ export const make = Effect.gen(function* () {
- 
+ import * as DesktopState from "./DesktopState.ts";
+@@ -140,6 +141,14 @@ export const make = Effect.gen(function* () {
+   const { baseName, stageLabel } = environment.branding;
    // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.
-   if (!(yield* electronApp.requestSingleInstanceLock)) {
+   if (!(yield* electronApp.requestSingleInstanceLock({ stageLabel, execPath }))) {
 +    // T3 Code holds the lock of the shared data folder: offer to close it and relaunch in its place.
 +    if (
 +      yield* Effect.promise(() =>

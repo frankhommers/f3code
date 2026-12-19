@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frank Hommers <7355878+frankhommers@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 12:07:21 +0100
-Subject: [PATCH 2/7] feat(web): wider model picker so long model names fit
+Subject: [PATCH 2/8] feat(web): wider model picker so long model names fit
 
 The model list grows from 360 px to 560 px; it still shrinks to the
 window on small screens.
@@ -10,10 +10,10 @@ window on small screens.
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/apps/web/src/components/chat/ModelPickerContent.tsx b/apps/web/src/components/chat/ModelPickerContent.tsx
-index aa6c74582..50983c628 100644
+index 47709ea80..7d750aaee 100644
 --- a/apps/web/src/components/chat/ModelPickerContent.tsx
 +++ b/apps/web/src/components/chat/ModelPickerContent.tsx
-@@ -966,7 +966,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
+@@ -977,7 +977,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
        <div
          ref={pickerContentRef}
          className={cn(
