@@ -7,79 +7,81 @@ The server uses a disabled AnalyticsService that records and sends
 nothing, and the built-in ingest key and host are removed. OTLP traces
 and metrics still go only to the endpoint you configure.
 ---
- apps/server/src/server.ts                     |  2 +-
- apps/server/src/telemetry/AnalyticsService.ts | 16 +++-
- .../components/settings/LabsSettingsPanel.tsx | 77 +------------------
+ apps/server/src/server.ts                     | 11 +--
+ apps/server/src/telemetry/AnalyticsService.ts | 26 ++++++-
+ .../components/settings/LabsSettingsPanel.tsx |  5 +-
+ .../components/settings/SettingsPanels.tsx    | 74 -------------------
  .../src/components/settings/settingsSearch.ts | 10 ---
- 4 files changed, 16 insertions(+), 89 deletions(-)
+ 5 files changed, 25 insertions(+), 101 deletions(-)
 
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index db50e19f3..316d4f760 100644
+index cd17c37a8..9980b100d 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -969,7 +969,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
-   Layer.provideMerge(TraceDiagnostics.layer),
-   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
-   // Layers memoize by reference, so this is the same policy the settings layer reads.
--  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
-+  Layer.provideMerge(AnalyticsService.layerDisabled),
+@@ -999,16 +999,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+       EventLoopMonitor.layer,
+       // The receiver is the one the other layers share: a layer is built once per reference.
+       HealthTelemetry.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
+-    ).pipe(
+-      Layer.provideMerge(
+-        // The secret store lets analytics read the linked account again after an opt-in.
+-        AnalyticsService.layer.pipe(
+-          Layer.provide(ManagedPolicy.layer),
+-          Layer.provide(layerServerSettings),
+-          Layer.provide(ServerSecretStore.layer),
+-        ),
+-      ),
+-    ),
++    ).pipe(Layer.provideMerge(AnalyticsService.layerDisabled)),
+   ),
    Layer.provideMerge(layerExternalLauncher),
    Layer.provideMerge(RemoteOpenTargets.layer.pipe(Layer.provide(ProcessRunner.layer))),
-   Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),
 diff --git a/apps/server/src/telemetry/AnalyticsService.ts b/apps/server/src/telemetry/AnalyticsService.ts
-index fda1e240e..cb7850960 100644
+index f3b56500e..1627e53d3 100644
 --- a/apps/server/src/telemetry/AnalyticsService.ts
 +++ b/apps/server/src/telemetry/AnalyticsService.ts
-@@ -69,10 +69,10 @@ function retryDelayMs(failures: number, random: number): number {
+@@ -114,9 +114,7 @@ function retryDelayMs(failures: number, random: number): number {
+ }
  
  const TelemetryEnvConfig = Config.all({
-   ingestKey: Config.String("T3CODE_TELEMETRY_KEY").pipe(
--    Config.withDefault("phc_XOWci4oZP4VvLiEyrFqkFjP4CZn55mjYYBMREK5Wd6m"),
-+    Config.withDefault(""),
-   ),
-   ingestHost: Config.String("T3CODE_TELEMETRY_HOST").pipe(
+-  ingestHost: Config.String("T3CODE_TELEMETRY_HOST").pipe(
 -    Config.withDefault("https://ingest.t3.codes"),
-+    Config.withDefault(""),
-   ),
-   enabled: Config.Boolean("T3CODE_TELEMETRY_ENABLED").pipe(Config.option),
+-  ),
++  ingestHost: Config.String("T3CODE_TELEMETRY_HOST").pipe(Config.withDefault("")),
    flushBatchSize: Config.Number("T3CODE_TELEMETRY_FLUSH_BATCH_SIZE").pipe(Config.withDefault(20)),
-@@ -417,3 +417,15 @@ export const make = Effect.gen(function* () {
+   maxBufferedEvents: Config.Number("T3CODE_TELEMETRY_MAX_BUFFERED_EVENTS").pipe(
+     Config.withDefault(1_000),
+@@ -659,3 +657,25 @@ export const make = Effect.gen(function* () {
  });
  
  export const layer = Layer.effect(AnalyticsService, make);
++
++const DISABLED_TELEMETRY_STATUS: ServerTelemetryStatus = {
++  effectiveTier: "off",
++  configuredTier: "off",
++  lockedBy: "environment",
++  lockDetail: "F3 Code",
++};
 +
 +/** Records nothing and sends nothing: this build has no product analytics. */
 +export const layerDisabled = Layer.succeed(
 +  AnalyticsService,
 +  AnalyticsService.of({
-+    record: Effect.fn("AnalyticsService.record")(function* () {
-+      return false;
-+    }),
++    status: Effect.succeed(DISABLED_TELEMETRY_STATUS),
++    statusChanges: Stream.empty,
++    record: Effect.fn("AnalyticsService.record")(() => Effect.succeed(false)),
++    recordError: Effect.fn("AnalyticsService.recordError")(() => Effect.succeed(false)),
++    setTier: Effect.fn("AnalyticsService.setTier")(() => Effect.succeed(DISABLED_TELEMETRY_STATUS)),
 +    flush: Effect.void,
-+    recordOwners: Effect.fn("AnalyticsService.recordOwners")(function* () {}),
++    recordOwners: Effect.fn("AnalyticsService.recordOwners")(() => Effect.void),
++    watchOwners: Effect.fn("AnalyticsService.watchOwners")(() => Effect.void),
 +  }),
 +);
 diff --git a/apps/web/src/components/settings/LabsSettingsPanel.tsx b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-index d6805f3ba..005ee722c 100644
+index 491cd762b..aa2b811b4 100644
 --- a/apps/web/src/components/settings/LabsSettingsPanel.tsx
 +++ b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-@@ -8,7 +8,6 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
- import { FlaskConicalIcon } from "lucide-react";
- import { useState } from "react";
- import {
--  AgentFeedbackMode,
-   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
-   GUEST_LINK_HOST_MAX_LENGTH,
-   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
-@@ -136,7 +135,6 @@ function LabsSettings() {
-         <McpGatewayRow />
-         <SimlockHostsRow />
-         <FastWorktreeCheckoutRow />
--        <AgentFeedbackRow />
-       </SettingsSection>
-     </SettingsPageContainer>
-   );
-@@ -388,9 +386,7 @@ function GuestLinkAddressRow() {
+@@ -388,9 +388,7 @@ function GuestLinkAddressRow() {
            size="sm"
            className="w-full sm:w-56"
            aria-label={"Guest link address"}
@@ -90,12 +92,30 @@ index d6805f3ba..005ee722c 100644
            autoCapitalize="none"
            spellCheck={false}
            maxLength={GUEST_LINK_HOST_MAX_LENGTH}
-@@ -611,74 +607,3 @@ function FastWorktreeCheckoutRow() {
+@@ -546,7 +544,6 @@ function FastWorktreeCheckoutRow() {
      />
    );
  }
 -
--/** Shows only when every machine in scope honors it; older servers drop the setting. */
+ function DeleteOldToolCallsRow() {
+   const searchableSetting = useSearchableSetting();
+   const { scope, connectedEnvironments } = useSettingsScope();
+diff --git a/apps/web/src/components/settings/SettingsPanels.tsx b/apps/web/src/components/settings/SettingsPanels.tsx
+index 7cb7dc2b2..7ab465d8b 100644
+--- a/apps/web/src/components/settings/SettingsPanels.tsx
++++ b/apps/web/src/components/settings/SettingsPanels.tsx
+@@ -18,7 +18,6 @@ import { useRef, useState } from "react";
+ import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
+ import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import {
+-  AgentFeedbackMode,
+   IDLE_COMPACTION_MODES,
+   globalIdleCompaction,
+   DEFAULT_UNIFIED_SETTINGS,
+@@ -2575,78 +2574,6 @@ export function ThreadsSettingsPanel() {
+   );
+ }
+ 
 -const AGENT_FEEDBACK_MODES = AgentFeedbackMode.literals;
 -const AGENT_FEEDBACK_MODE_LABELS: Record<AgentFeedbackMode, string> = {
 -  off: msg("Off"),
@@ -146,13 +166,15 @@ index d6805f3ba..005ee722c 100644
 -            if (mode !== null) updateSettings({ agentFeedback: { mode } });
 -          }}
 -        >
--          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Agent feedback`}>
--            <SelectValue>
--              {(mode: AgentFeedbackMode | null) =>
--                mode === null ? gt`Mixed` : m(AGENT_FEEDBACK_MODE_LABELS[mode])
--              }
--            </SelectValue>
--          </SelectTrigger>
+-          <div className="w-full sm:w-40">
+-            <SelectTrigger size="sm" aria-label={gt`Agent feedback`}>
+-              <SelectValue>
+-                {(mode: AgentFeedbackMode | null) =>
+-                  mode === null ? gt`Mixed` : m(AGENT_FEEDBACK_MODE_LABELS[mode])
+-                }
+-              </SelectValue>
+-            </SelectTrigger>
+-          </div>
 -          <SelectPopup align="end" alignItemWithTrigger={false}>
 -            {AGENT_FEEDBACK_MODES.map((mode) => (
 -              <SelectItem key={mode} hideIndicator value={mode}>
@@ -165,18 +187,30 @@ index d6805f3ba..005ee722c 100644
 -    />
 -  );
 -}
+-
+ export function MaintenanceSettingsPanel() {
+   const setting = useSearchableSetting();
+   const gt = useGT();
+@@ -2764,7 +2691,6 @@ export function MaintenanceSettingsPanel() {
+       <StorageCleanupSections />
+ 
+       <SettingsSection id="diagnostics-section" title={gt`Diagnostics`}>
+-        <AgentFeedbackRow />
+         <SettingsRow
+           {...setting("diagnostics")}
+           description={
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index 2d7fbfe9a..c476598b2 100644
+index 7e2584caf..410f07610 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -1198,16 +1198,6 @@ const SETTINGS_SEARCH_ITEMS = [
+@@ -1259,16 +1259,6 @@ const SETTINGS_SEARCH_ITEMS = [
        msg("Instrumented application I/O"),
      ],
    },
 -  {
 -    id: "agent-feedback",
 -    title: msg("Agent feedback"),
--    to: "/settings/labs",
+-    to: "/settings/maintenance",
 -    scope: "environment-defaults",
 -    agentFeedbackOnly: true,
 -    searchTerms: [

@@ -27,7 +27,7 @@ environment label.
  apps/web/src/components/Sidebar.logic.test.ts |  28 +-
  apps/web/src/components/Sidebar.logic.ts      |  26 ++
  apps/web/src/components/Sidebar.tsx           | 193 ++++++++++++--
- .../sidebar/SidebarEnvironmentChips.tsx       | 245 ++++++++++++++++++
+ .../sidebar/SidebarEnvironmentChips.tsx       | 247 ++++++++++++++++++
  .../web/src/components/sidebar/routeReveal.ts |  25 +-
  apps/web/src/i18n/translations/de.json        |   5 +-
  apps/web/src/i18n/translations/en.json        |   5 +-
@@ -42,14 +42,14 @@ environment label.
  apps/web/src/i18n/translations/zh.json        |   5 +-
  apps/web/src/uiStateStore.test.ts             |   6 +
  apps/web/src/uiStateStore.ts                  |  34 +++
- 22 files changed, 696 insertions(+), 47 deletions(-)
+ 22 files changed, 698 insertions(+), 47 deletions(-)
  create mode 100644 apps/web/src/components/sidebar/SidebarEnvironmentChips.tsx
 
 diff --git a/apps/web/src/commandPaletteBus.ts b/apps/web/src/commandPaletteBus.ts
-index 7032c1a7a..bdb859697 100644
+index c4057ed31..e078ce6e2 100644
 --- a/apps/web/src/commandPaletteBus.ts
 +++ b/apps/web/src/commandPaletteBus.ts
-@@ -14,6 +14,8 @@ export interface CommandPaletteLinkedThreads {
+@@ -15,6 +15,8 @@ export interface CommandPaletteLinkedThreads {
  
  export interface CommandPaletteOpenDetail {
    readonly open?: "add-project" | "new-thread-in";
@@ -58,7 +58,7 @@ index 7032c1a7a..bdb859697 100644
    /** With add-project: the draft the new project is picked for. */
    readonly draftId?: DraftId | null;
    readonly query?: string;
-@@ -25,7 +27,10 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void
+@@ -26,7 +28,10 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void
    // store, it would pop a stale palette once the app shell mounts.
    if (!isCommandPaletteMounted()) return;
    if (detail.open === "new-thread-in") {
@@ -71,19 +71,19 @@ index 7032c1a7a..bdb859697 100644
      dispatchCommandPalette({
        _tag: "OpenAddProject",
 diff --git a/apps/web/src/components/CommandPalette.browser.test.tsx b/apps/web/src/components/CommandPalette.browser.test.tsx
-index c2d963e34..3bf489969 100644
+index 60cb1a5f0..53661dbab 100644
 --- a/apps/web/src/components/CommandPalette.browser.test.tsx
 +++ b/apps/web/src/components/CommandPalette.browser.test.tsx
-@@ -16,6 +16,8 @@ const entities = vi.hoisted(() => ({
-   threads: [] as ReadonlyArray<Thread>,
+@@ -18,6 +18,8 @@ const entities = vi.hoisted(() => ({
    activeThread: undefined as Thread | undefined,
    handleNewThread: vi.fn(async () => undefined),
+   preloadThreadPullRequestsPanel: vi.fn(),
 +  scratchRoots: {} as Record<string, string | null>,
 +  startScratchThread: vi.fn(async () => undefined),
  }));
- vi.mock("../state/server", async (original) => {
-   const actual = await original<typeof import("../state/server")>();
-@@ -42,6 +44,34 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
+ vi.mock("./CommandPalette.logic", { spy: true });
+ vi.mock("./chat/rightPanelSurfacePreload", async (original) => ({
+@@ -49,6 +51,34 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
      }),
    };
  });
@@ -118,16 +118,16 @@ index c2d963e34..3bf489969 100644
  vi.mock("../state/entities", async (original) => ({
    ...(await original<typeof import("../state/entities")>()),
    useProjects: () => entities.projects,
-@@ -58,6 +88,8 @@ function setup(state: Partial<typeof entities> = {}) {
-   entities.threads = state.threads ?? [];
+@@ -68,6 +98,8 @@ function setup(state: Partial<typeof entities> = {}) {
    entities.activeThread = state.activeThread;
    entities.handleNewThread.mockClear();
+   entities.preloadThreadPullRequestsPanel.mockClear();
 +  entities.scratchRoots = state.scratchRoots ?? {};
 +  entities.startScratchThread.mockClear();
  }
  
- function makeProject(title: string): Project {
-@@ -185,6 +217,53 @@ describe("CommandPalette open intents", () => {
+ function setupThreadWithLinkedPullRequest() {
+@@ -226,6 +258,53 @@ describe("CommandPalette open intents", () => {
      expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
    });
  
@@ -182,10 +182,10 @@ index c2d963e34..3bf489969 100644
      const environmentId = EnvironmentId.make("remote");
      setup({
 diff --git a/apps/web/src/components/CommandPalette.logic.ts b/apps/web/src/components/CommandPalette.logic.ts
-index d4737bd5f..08f8e0a79 100644
+index f9132e4cb..2bfeed1dc 100644
 --- a/apps/web/src/components/CommandPalette.logic.ts
 +++ b/apps/web/src/components/CommandPalette.logic.ts
-@@ -91,7 +91,12 @@ export interface WorkspaceFolderPickerTarget {
+@@ -93,7 +93,12 @@ export interface WorkspaceFolderPickerTarget {
  }
  
  export type CommandPaletteOpenIntent =
@@ -199,7 +199,7 @@ index d4737bd5f..08f8e0a79 100644
    | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
    | {
        readonly kind: "add-project";
-@@ -124,7 +129,7 @@ export type CommandPaletteUiAction =
+@@ -126,7 +131,7 @@ export type CommandPaletteUiAction =
        readonly linkedThreads?: CommandPaletteLinkedThreads;
      }
    | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
@@ -208,7 +208,7 @@ index d4737bd5f..08f8e0a79 100644
    | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
    | { readonly _tag: "OpenChangeTheme" }
    | {
-@@ -191,7 +196,10 @@ export function reduceCommandPaletteUiState(
+@@ -193,7 +198,10 @@ export function reduceCommandPaletteUiState(
      case "OpenWorkspaceFolder":
        return openWithIntent({ kind: "change-workspace-folder", target: action.target });
      case "OpenNewThreadIn":
@@ -221,13 +221,13 @@ index d4737bd5f..08f8e0a79 100644
        return openWithIntent({ kind: "change-theme" });
    }
 diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
-index f673e1e07..801979926 100644
+index 176267c23..f616b30cd 100644
 --- a/apps/web/src/components/CommandPalette.tsx
 +++ b/apps/web/src/components/CommandPalette.tsx
-@@ -778,8 +778,30 @@ function OpenCommandPaletteDialog(props: {
-     defaultProjectRef,
-     handleNewThread,
-   });
+@@ -795,8 +795,30 @@ function OpenCommandPaletteDialog(props: {
+       connection.phase === "connected" ? [environmentId] : [],
+     ),
+   );
 +  // Opened for one environment, the palette offers only that environment's copies.
 +  const [newThreadEnvironmentId] = useState(() =>
 +    props.openIntent?.kind === "new-thread-in" ? (props.openIntent.environmentId ?? null) : null,
@@ -254,9 +254,9 @@ index f673e1e07..801979926 100644
 +                ];
 +          }),
      preferredProjectRef: contextualProjectRef,
-   });
-   const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
-@@ -947,7 +969,12 @@ function OpenCommandPaletteDialog(props: {
+     hasReadyProvider: ({ environmentId, id }) => {
+       const providers = providersByEnvironment.get(environmentId);
+@@ -973,7 +995,12 @@ function OpenCommandPaletteDialog(props: {
    const currentProjectEnvironmentId =
      activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
    const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
@@ -271,7 +271,7 @@ index f673e1e07..801979926 100644
      environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
        ?.environment.capabilities.triage === true;
 diff --git a/apps/web/src/components/Sidebar.logic.test.ts b/apps/web/src/components/Sidebar.logic.test.ts
-index 7f9d99518..ddb8a9851 100644
+index b30ce1ea0..d6d8f3444 100644
 --- a/apps/web/src/components/Sidebar.logic.test.ts
 +++ b/apps/web/src/components/Sidebar.logic.test.ts
 @@ -14,6 +14,7 @@ import {
@@ -282,16 +282,16 @@ index 7f9d99518..ddb8a9851 100644
    resolveScopedNewThreadProjectRef,
    deleteSelectedThreadEntries,
    getFallbackThreadIdAfterDelete,
-@@ -1011,7 +1012,7 @@ describe("resolveSidebarRouteReveal", () => {
+@@ -953,7 +954,7 @@ describe("resolveSidebarRouteReveal", () => {
          delegatedUnderParent: new Set(),
          findThread,
        }),
--    ).toEqual({ pendingKey: hiddenKey, widensScope: true });
-+    ).toEqual({ pendingKey: hiddenKey, widensScope: true, widensEnvironmentScope: false });
+-    ).toEqual({ pendingKey: hiddenKey, hiddenThread: hidden });
++    ).toEqual({ pendingKey: hiddenKey, hiddenThread: hidden, widensEnvironmentScope: false });
    });
  });
  
-@@ -1081,6 +1082,31 @@ describe("shouldCreateNewThreadInCurrentProject", () => {
+@@ -1023,6 +1024,31 @@ describe("shouldCreateNewThreadInCurrentProject", () => {
    });
  });
  
@@ -324,10 +324,10 @@ index 7f9d99518..ddb8a9851 100644
    const local = { environmentId: "env-local", projectId: "api" };
    const remote = { environmentId: "env-remote", projectId: "api-remote" };
 diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
-index 7dfdd7df0..23852892b 100644
+index f50ab0519..7af6fc1c1 100644
 --- a/apps/web/src/components/Sidebar.logic.ts
 +++ b/apps/web/src/components/Sidebar.logic.ts
-@@ -1079,6 +1079,32 @@ export function resolveScopedNewThreadProjectRef<
+@@ -1074,6 +1074,32 @@ export function resolveScopedNewThreadProjectRef<
    );
  }
  
@@ -361,26 +361,26 @@ index 7dfdd7df0..23852892b 100644
    items: readonly TItem[];
    preferredIds: readonly TId[];
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 00df0acc5..bb461d863 100644
+index 51e109708..3422db003 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -115,6 +115,7 @@ import { readLocalApi } from "../localApi";
+@@ -119,6 +119,7 @@ import { readLocalApi } from "../localApi";
  import { configuredHostedAppUrl } from "../hostedPairing";
  import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
  import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 +import { SidebarEnvironmentChips } from "./sidebar/SidebarEnvironmentChips";
  import {
-   isSubfolderOfRepositoryGroup,
    pickableProjectGroups,
-@@ -215,6 +216,7 @@ import {
-   threadGroupDestinations,
+   projectDisplayNamesByKey,
+@@ -220,6 +221,7 @@ import {
+   planSidebarGroupMove,
    planSidebarThreadDrop,
    resolveAdjacentThreadId,
 +  resolveEnvironmentNewThreadProjectRef,
    resolveSidebarSweepKeys,
    resolveSidebarDropTarget,
    resolveSidebarDropVerb,
-@@ -489,6 +491,15 @@ function deriveSidebarReorderKeys(input: {
+@@ -500,6 +502,15 @@ function deriveSidebarReorderKeys(input: {
    return { pinnedKeysById, activeKeysById, reorderableKeys };
  }
  
@@ -396,15 +396,15 @@ index 00df0acc5..bb461d863 100644
  function scrollSidebarToTop(content: HTMLElement | null) {
    content?.closest("[data-slot=scroll-area-viewport]")?.scrollTo({ top: 0 });
  }
-@@ -524,6 +535,7 @@ function routeThreadOnly(
+@@ -535,6 +546,7 @@ function routeThreadOnly(
  function useSidebarThreads(input: {
    readonly projectScopeKey: string | null;
    readonly scopedProjectKeys: ReadonlySet<string> | null;
 +  readonly scopedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
-   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
+   readonly serverConfigs: ReadonlySet<EnvironmentId>;
    readonly connectedEnvironmentIds: readonly EnvironmentId[];
    readonly optimisticDrop: SidebarOptimisticDrop | null;
-@@ -539,6 +551,7 @@ function useSidebarThreads(input: {
+@@ -550,6 +562,7 @@ function useSidebarThreads(input: {
    const {
      projectScopeKey,
      scopedProjectKeys,
@@ -412,7 +412,7 @@ index 00df0acc5..bb461d863 100644
      serverConfigs,
      connectedEnvironmentIds,
      optimisticDrop,
-@@ -607,7 +620,9 @@ function useSidebarThreads(input: {
+@@ -618,7 +631,9 @@ function useSidebarThreads(input: {
    // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
    const olderSettledShelf = useOlderSettledShelf({
      scopes: resolveOlderSettledScopes({
@@ -423,7 +423,7 @@ index 00df0acc5..bb461d863 100644
        scopedProjectKeys,
      }),
      expanded: settledShelfExpanded,
-@@ -1132,6 +1147,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1133,6 +1148,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    const projectGroupsRef = useRef(projectGroups);
    const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
    const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
@@ -436,7 +436,7 @@ index 00df0acc5..bb461d863 100644
    const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
    const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
    // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
-@@ -1216,6 +1237,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1221,6 +1242,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      setPersistedProjectScopeKeys(keys);
      scrollSidebarToTop(sidebarContentRef.current);
    });
@@ -467,16 +467,16 @@ index 00df0acc5..bb461d863 100644
    // A scope whose project is gone reads as all projects once every snapshot has
    // loaded. The stored keys are left alone, so the scope returns with its project.
    // An archived project's scope reads as all projects, matching the menu.
-@@ -1269,21 +1314,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1272,19 +1317,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    // scrolled away; a remount starts at the top, so each mount scrolls to the open
    // thread once. Render decides the widening, so the first frame of the new route
    // already lists the row; the active row's ref callback scrolls to it.
--  const { widensScope: revealWidensScope } = resolveSidebarRouteReveal({
+-  const { hiddenThread: revealHiddenThread } = resolveSidebarRouteReveal({
 -    reveal: routeReveal,
 -    routeKey: routeRevealKey,
 -    routeKeyInPlace,
 -    isSearching: !showThreadList,
--    scopedProjectKeys: chosenScopeProjectKeys,
+-    scopedProjectKeys: chosenProjectScope.scopedProjectKeys,
 -    delegatedUnderParent,
 -    // An unsent draft's key names no thread, so it never scans the list.
 -    findThread: (key) =>
@@ -484,13 +484,13 @@ index 00df0acc5..bb461d863 100644
 -        ? threads.find((candidate) => threadShellKey(candidate) === key)
 -        : undefined,
 -  });
-+  const { widensScope: revealWidensScope, widensEnvironmentScope: revealWidensEnvironmentScope } =
++  const { hiddenThread: revealHiddenThread, widensEnvironmentScope: revealWidensEnvironmentScope } =
 +    resolveSidebarRouteReveal({
 +      reveal: routeReveal,
 +      routeKey: routeRevealKey,
 +      routeKeyInPlace,
 +      isSearching: !showThreadList,
-+      scopedProjectKeys: chosenScopeProjectKeys,
++      scopedProjectKeys: chosenProjectScope.scopedProjectKeys,
 +      scopedEnvironmentIds:
 +        chosenEnvironmentScopeIds.length === 0 ? null : new Set(chosenEnvironmentScopeIds),
 +      delegatedUnderParent,
@@ -500,7 +500,13 @@ index 00df0acc5..bb461d863 100644
 +          ? threads.find((candidate) => threadShellKey(candidate) === key)
 +          : undefined,
 +    });
-   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
+   const revealProjectGroup =
+     revealHiddenThread === null
+       ? undefined
+@@ -1309,7 +1357,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   } = widenedProjectScopeKeys === null
+     ? chosenProjectScope
+     : resolveProjectScope(widenedProjectScopeKeys);
 -  const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds]);
 +  const environmentScopeIds = revealWidensEnvironmentScope ? [] : chosenEnvironmentScopeIds;
 +  const scopedEnvironmentIds =
@@ -509,7 +515,7 @@ index 00df0acc5..bb461d863 100644
    const changeEnvironmentFilter = useStableCallback((next: ReadonlySet<EnvironmentId>) => {
      const keys = filterSidebarProjectScopeKeysByEnvironment({
        groups: projectGroups,
-@@ -1300,6 +1351,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1326,6 +1377,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
        sidebarProjectScopeKeys: [...keys],
      });
    });
@@ -529,31 +535,31 @@ index 00df0acc5..bb461d863 100644
    const toggleProjectScopeKey = useStableCallback((key: string) =>
      setProjectScopeKeys(
        projectScopeKeys.includes(key)
-@@ -1318,12 +1382,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1344,12 +1408,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    // scope. Route changes arrive from history, links and the palette, and only this
    // component holds the project groups that decide a widening, so no single
    // navigation handler can make the write.
 -  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a route reveal's widened project scope back to the persisted sidebar scope and clears selection
 +  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a route reveal's widened project or environment scope back to the persisted sidebar scope and clears selection
    useEffect(() => {
--    if (!revealWidensScope) return;
-+    if (!revealWidensScope && !revealWidensEnvironmentScope) return;
+-    if (widenedProjectScopeKeys === null) return;
++    if (widenedProjectScopeKeys === null && !revealWidensEnvironmentScope) return;
      clearSelection();
--    setPersistedProjectScopeKeys([]);
--  }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
-+    if (revealWidensScope) setPersistedProjectScopeKeys([]);
+-    setPersistedProjectScopeKeys(widenedProjectScopeKeys);
+-  }, [clearSelection, widenedProjectScopeKeys, setPersistedProjectScopeKeys]);
++    if (widenedProjectScopeKeys !== null) setPersistedProjectScopeKeys(widenedProjectScopeKeys);
 +    if (revealWidensEnvironmentScope) setPersistedEnvironmentScopeIds([]);
 +  }, [
 +    clearSelection,
 +    revealWidensEnvironmentScope,
-+    revealWidensScope,
 +    setPersistedEnvironmentScopeIds,
 +    setPersistedProjectScopeKeys,
++    widenedProjectScopeKeys,
 +  ]);
    const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
    const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
    if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
-@@ -1346,7 +1417,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1370,7 +1441,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
            }),
          )
        : undefined;
@@ -566,7 +572,7 @@ index 00df0acc5..bb461d863 100644
      ...(scopedProjectGroups.length === 0
        ? {}
        : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
-@@ -1394,6 +1469,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1418,6 +1493,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    });
    const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
      if (isMobile) setOpenMobile(false);
@@ -586,9 +592,9 @@ index 00df0acc5..bb461d863 100644
      const [entry] = buildSidebarProjectPickerEntries({
        groups: [group],
        preferredProjectRef: resolveThreadActionProjectRef({
-@@ -1404,6 +1492,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1428,6 +1516,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      const target = entry?.targetProject ?? group;
-     void handleNewThread(scopeProjectRef(target.environmentId, target.id));
+     void handleNewThread(readNewThreadProjectRef(scopeProjectRef(target.environmentId, target.id)));
    });
 +  const handleEnvironmentChipContextMenu = useStableCallback(
 +    (
@@ -615,7 +621,7 @@ index 00df0acc5..bb461d863 100644
    const handleProjectFolderContextMenu = useStableCallback(
      (
        group: SidebarProjectSnapshot,
-@@ -1491,18 +1601,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1515,18 +1625,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    } = useSidebarThreads({
      projectScopeKey,
      scopedProjectKeys,
@@ -648,7 +654,7 @@ index 00df0acc5..bb461d863 100644
        : null,
      keepEmptyFolders: (group) =>
        scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
-@@ -3693,6 +3812,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3745,6 +3864,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      projectGroups.length,
    );
    const handleNewThreadClick = (event?: ReactMouseEvent) => {
@@ -667,8 +673,8 @@ index 00df0acc5..bb461d863 100644
      const scopedProjectRef = resolveScopedNewThreadProjectRef({
        shiftKey: event?.shiftKey ?? false,
        scopedProjectGroups:
-@@ -3794,6 +3925,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-               activeSearchResultIndex={activeSearchResultIndex}
+@@ -3847,6 +3978,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+               searchHighlight={searchHighlight}
                onClearSearch={clearThreadSearch}
              />
 +            {filterEnvironments.length > 1 ? (
@@ -683,16 +689,18 @@ index 00df0acc5..bb461d863 100644
 +                onContextMenu={handleEnvironmentChipContextMenu}
 +              />
 +            ) : null}
-           </SidebarGroup>
-         }
-       >
+             {scopedProjectGroups.length > 0 && !showEmptyState ? (
+               <div className="mt-1 flex px-2">
+                 <SharedTooltipTrigger
 diff --git a/apps/web/src/components/sidebar/SidebarEnvironmentChips.tsx b/apps/web/src/components/sidebar/SidebarEnvironmentChips.tsx
 new file mode 100644
-index 000000000..d833047d0
+index 000000000..f0efd502f
 --- /dev/null
 +++ b/apps/web/src/components/sidebar/SidebarEnvironmentChips.tsx
-@@ -0,0 +1,245 @@
-+import type { ContextMenuSource, EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
+@@ -0,0 +1,247 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
++import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 +import {
 +  closestCenter,
 +  DndContext,
@@ -938,7 +946,7 @@ index 000000000..d833047d0
 +  );
 +}
 diff --git a/apps/web/src/components/sidebar/routeReveal.ts b/apps/web/src/components/sidebar/routeReveal.ts
-index fb7a78022..148821461 100644
+index 2c4b7a7b3..4b985c54d 100644
 --- a/apps/web/src/components/sidebar/routeReveal.ts
 +++ b/apps/web/src/components/sidebar/routeReveal.ts
 @@ -116,11 +116,23 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
@@ -948,12 +956,12 @@ index fb7a78022..148821461 100644
 +  readonly scopedEnvironmentIds?: ReadonlySet<string> | null;
    readonly delegatedUnderParent: ReadonlySet<string>;
    readonly findThread: (key: string) => T | undefined;
--}): { readonly pendingKey: string | null; readonly widensScope: boolean } {
+-}): { readonly pendingKey: string | null; readonly hiddenThread: T | null } {
 -  const { reveal, routeKey, isSearching, scopedProjectKeys, delegatedUnderParent, findThread } =
 -    input;
 +}): {
 +  readonly pendingKey: string | null;
-+  readonly widensScope: boolean;
++  readonly hiddenThread: T | null;
 +  readonly widensEnvironmentScope: boolean;
 +} {
 +  const {
@@ -972,170 +980,170 @@ index fb7a78022..148821461 100644
      filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent }).length ===
        0 &&
      filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
--  return { pendingKey, widensScope };
+-  return { pendingKey, hiddenThread: hiddenByScope ? thread : null };
 +  const widensEnvironmentScope =
 +    thread !== undefined &&
 +    scopedEnvironmentIds !== null &&
 +    !scopedEnvironmentIds.has(thread.environmentId) &&
 +    filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
-+  return { pendingKey, widensScope, widensEnvironmentScope };
++  return { pendingKey, hiddenThread: hiddenByScope ? thread : null, widensEnvironmentScope };
  }
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index 34964e2ec..17fabf2d4 100644
+index 7ad901c91..dda1b9140 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
-@@ -23842,5 +23842,8 @@
-   "db7510b9fd01d062": "Überschreibungen",
-   "4b0d04596075e4c8": "Jedes Repository verwendet das Standardkonto. Füge eine Überschreibung hinzu, um für einen Besitzer oder ein Repository eine andere Anmeldung zu verwenden.",
-   "1c62629150f90c20": "Alle Repositorys dieses Besitzers",
--  "d474542c17ada902": "Überschreibung hinzufügen"
-+  "d474542c17ada902": "Überschreibung hinzufügen",
-+"144c36399c2bc6d0": "Nach Umgebung filtern",
+@@ -13393,5 +13393,8 @@
+   "bb1270b2126e33f3": ["Auf ", ["count"], " Umgebungen"],
+   "7411bdeb7cecff5d": ["Alle anderen Clients auf ", ["environment"], " abmelden?"],
+   "a3ba97233cdeb61c": ["Alle anderen Clients auf ", ["count"], " Umgebungen abmelden?"],
+-  "5effc6199cade99e": ["Verknüpfungen von anderen Rechnern funktionieren dann nicht mehr: ", ["machines"], "."]
++  "5effc6199cade99e": ["Verknüpfungen von anderen Rechnern funktionieren dann nicht mehr: ", ["machines"], "."],
++  "144c36399c2bc6d0": "Nach Umgebung filtern",
 +  "a65ad03dda72be9a": "Alle",
 +  "255cee0e782b345c": "Neuer Thread in…"
  }
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index a89059b1c..37e328f2d 100644
+index d25251dd9..ac4138d58 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
-@@ -23463,5 +23463,8 @@
-   "db7510b9fd01d062": "Overrides",
-   "4b0d04596075e4c8": "Every repository uses the default account. Add an override to use another login for one owner or repository.",
-   "1c62629150f90c20": "All of this owner's repositories",
--  "d474542c17ada902": "Add override"
-+  "d474542c17ada902": "Add override",
-+"144c36399c2bc6d0": "Filter by environment",
+@@ -12605,5 +12605,8 @@
+   "bb1270b2126e33f3": ["On ", ["count"], " environments"],
+   "7411bdeb7cecff5d": ["Sign out all other clients on ", ["environment"], "?"],
+   "a3ba97233cdeb61c": ["Sign out all other clients on ", ["count"], " environments?"],
+-  "5effc6199cade99e": ["Links from other machines stop working: ", ["machines"], "."]
++  "5effc6199cade99e": ["Links from other machines stop working: ", ["machines"], "."],
++  "144c36399c2bc6d0": "Filter by environment",
 +  "a65ad03dda72be9a": "All",
 +  "255cee0e782b345c": "New thread in…"
  }
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index f922f792d..9915e2df5 100644
+index 7ba408841..e6eb8186a 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
-@@ -23771,5 +23771,8 @@
-   "db7510b9fd01d062": "Anulaciones",
-   "4b0d04596075e4c8": "Todos los repositorios usan la cuenta predeterminada. Añade una anulación para usar otro inicio de sesión en un propietario o repositorio.",
-   "1c62629150f90c20": "Todos los repositorios de este propietario",
--  "d474542c17ada902": "Añadir anulación"
-+  "d474542c17ada902": "Añadir anulación",
-+"144c36399c2bc6d0": "Filtrar por entorno",
+@@ -13139,5 +13139,8 @@
+   "bb1270b2126e33f3": ["En ", ["count"], " entornos"],
+   "7411bdeb7cecff5d": ["¿Cerrar la sesión de los demás clientes en ", ["environment"], "?"],
+   "a3ba97233cdeb61c": ["¿Cerrar la sesión de los demás clientes en ", ["count"], " entornos?"],
+-  "5effc6199cade99e": ["Los vínculos de otros equipos dejan de funcionar: ", ["machines"], "."]
++  "5effc6199cade99e": ["Los vínculos de otros equipos dejan de funcionar: ", ["machines"], "."],
++  "144c36399c2bc6d0": "Filtrar por entorno",
 +  "a65ad03dda72be9a": "Todos",
 +  "255cee0e782b345c": "Nuevo hilo en…"
  }
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index c5b41e432..fee48acec 100644
+index 5f2136e8c..c4c9b484e 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
-@@ -23879,5 +23879,8 @@
-   "db7510b9fd01d062": "Remplacements",
-   "4b0d04596075e4c8": "Chaque dépôt utilise le compte par défaut. Ajoutez un remplacement pour utiliser un autre identifiant pour un propriétaire ou un dépôt.",
-   "1c62629150f90c20": "Tous les dépôts de ce propriétaire",
--  "d474542c17ada902": "Ajouter un remplacement"
-+  "d474542c17ada902": "Ajouter un remplacement",
-+"144c36399c2bc6d0": "Filtrer par environnement",
+@@ -13198,5 +13198,8 @@
+   "bb1270b2126e33f3": ["Sur ", ["count"], " environnements"],
+   "7411bdeb7cecff5d": ["Déconnecter tous les autres clients sur ", ["environment"], " ?"],
+   "a3ba97233cdeb61c": ["Déconnecter tous les autres clients sur ", ["count"], " environnements ?"],
+-  "5effc6199cade99e": ["Les liens d’autres machines cessent de fonctionner : ", ["machines"], "."]
++  "5effc6199cade99e": ["Les liens d’autres machines cessent de fonctionner : ", ["machines"], "."],
++  "144c36399c2bc6d0": "Filtrer par environnement",
 +  "a65ad03dda72be9a": "Tous",
 +  "255cee0e782b345c": "Nouveau fil dans…"
  }
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index d9cad9478..12ca9b745 100644
+index 47ddfa97c..9da1071fe 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
-@@ -22697,5 +22697,8 @@
-   "db7510b9fd01d062": "上書き",
-   "4b0d04596075e4c8": "すべてのリポジトリでデフォルトのアカウントを使用します。オーナーやリポジトリごとに別のログインを使うには、上書きを追加してください。",
-   "1c62629150f90c20": "このオーナーのすべてのリポジトリ",
--  "d474542c17ada902": "上書きを追加"
-+  "d474542c17ada902": "上書きを追加",
-+"144c36399c2bc6d0": "環境で絞り込む",
+@@ -13221,5 +13221,8 @@
+   "bb1270b2126e33f3": [["count"], " 個の環境"],
+   "7411bdeb7cecff5d": [["environment"], " の他のクライアントをすべてサインアウトしますか？"],
+   "a3ba97233cdeb61c": [["count"], " 個の環境で他のクライアントをすべてサインアウトしますか？"],
+-  "5effc6199cade99e": ["他のマシンからのリンクは使えなくなります：", ["machines"], "。"]
++  "5effc6199cade99e": ["他のマシンからのリンクは使えなくなります：", ["machines"], "。"],
++  "144c36399c2bc6d0": "環境で絞り込む",
 +  "a65ad03dda72be9a": "すべて",
 +  "255cee0e782b345c": "新しいスレッドの場所…"
  }
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index e262f8882..cf9c7407d 100644
+index 99f709458..e224aca37 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
-@@ -22516,5 +22516,8 @@
-   "db7510b9fd01d062": "재정의",
-   "4b0d04596075e4c8": "모든 저장소가 기본 계정을 사용합니다. 소유자나 저장소별로 다른 로그인을 사용하려면 재정의를 추가하세요.",
-   "1c62629150f90c20": "이 소유자의 모든 저장소",
--  "d474542c17ada902": "재정의 추가"
-+  "d474542c17ada902": "재정의 추가",
-+"144c36399c2bc6d0": "환경별 필터",
+@@ -12379,5 +12379,8 @@
+   "bb1270b2126e33f3": ["환경 ", ["count"], "개에서"],
+   "7411bdeb7cecff5d": [["environment"], "에서 다른 클라이언트를 모두 로그아웃할까요?"],
+   "a3ba97233cdeb61c": ["환경 ", ["count"], "개에서 다른 클라이언트를 모두 로그아웃할까요?"],
+-  "5effc6199cade99e": ["다른 컴퓨터에서의 연결이 작동하지 않게 됩니다: ", ["machines"], "."]
++  "5effc6199cade99e": ["다른 컴퓨터에서의 연결이 작동하지 않게 됩니다: ", ["machines"], "."],
++  "144c36399c2bc6d0": "환경별 필터",
 +  "a65ad03dda72be9a": "전체",
 +  "255cee0e782b345c": "새 스레드 위치…"
  }
 diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
-index b73e59f55..5686d3aa6 100644
+index 80931a668..075abb674 100644
 --- a/apps/web/src/i18n/translations/pl.json
 +++ b/apps/web/src/i18n/translations/pl.json
-@@ -25474,5 +25474,8 @@
-   "db7510b9fd01d062": "Nadpisania",
-   "4b0d04596075e4c8": "Każde repozytorium używa konta domyślnego. Dodaj nadpisanie, aby użyć innego loginu dla właściciela lub repozytorium.",
-   "1c62629150f90c20": "Wszystkie repozytoria tego właściciela",
--  "d474542c17ada902": "Dodaj nadpisanie"
-+  "d474542c17ada902": "Dodaj nadpisanie",
-+"144c36399c2bc6d0": "Filtruj według środowiska",
+@@ -13953,5 +13953,8 @@
+   "bb1270b2126e33f3": ["W środowiskach: ", ["count"]],
+   "7411bdeb7cecff5d": ["Wylogować wszystkich pozostałych klientów na ", ["environment"], "?"],
+   "a3ba97233cdeb61c": ["Wylogować wszystkich pozostałych klientów w środowiskach (", ["count"], ")?"],
+-  "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."]
++  "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."],
++  "144c36399c2bc6d0": "Filtruj według środowiska",
 +  "a65ad03dda72be9a": "Wszystkie",
 +  "255cee0e782b345c": "Nowy wątek w…"
  }
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index 8efbd6f1f..536289c30 100644
+index 5e9a7fe2a..45a2f2493 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
-@@ -23780,5 +23780,8 @@
-   "db7510b9fd01d062": "Substituições",
-   "4b0d04596075e4c8": "Todos os repositórios usam a conta padrão. Adicione uma substituição para usar outro login em um proprietário ou repositório.",
-   "1c62629150f90c20": "Todos os repositórios deste proprietário",
--  "d474542c17ada902": "Adicionar substituição"
-+  "d474542c17ada902": "Adicionar substituição",
-+"144c36399c2bc6d0": "Filtrar por ambiente",
+@@ -13099,5 +13099,8 @@
+   "bb1270b2126e33f3": ["Em ", ["count"], " ambientes"],
+   "7411bdeb7cecff5d": ["Desconectar todos os outros clientes em ", ["environment"], "?"],
+   "a3ba97233cdeb61c": ["Desconectar todos os outros clientes em ", ["count"], " ambientes?"],
+-  "5effc6199cade99e": ["Os vínculos de outras máquinas param de funcionar: ", ["machines"], "."]
++  "5effc6199cade99e": ["Os vínculos de outras máquinas param de funcionar: ", ["machines"], "."],
++  "144c36399c2bc6d0": "Filtrar por ambiente",
 +  "a65ad03dda72be9a": "Todos",
 +  "255cee0e782b345c": "Novo thread em…"
  }
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 6e23e9bbe..3d18cb412 100644
+index ead24dd3e..d84583eec 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -25314,5 +25314,8 @@
-   "db7510b9fd01d062": "Переопределения",
-   "4b0d04596075e4c8": "Все репозитории используют аккаунт по умолчанию. Добавьте переопределение, чтобы использовать другой вход для владельца или репозитория.",
-   "1c62629150f90c20": "Все репозитории этого владельца",
--  "d474542c17ada902": "Добавить переопределение"
-+  "d474542c17ada902": "Добавить переопределение",
-+"144c36399c2bc6d0": "Фильтр по окружению",
+@@ -13883,5 +13883,8 @@
+   "bb1270b2126e33f3": ["В средах: ", ["count"]],
+   "7411bdeb7cecff5d": ["Выйти на всех остальных клиентах в ", ["environment"], "?"],
+   "a3ba97233cdeb61c": ["Выйти на всех остальных клиентах в средах (", ["count"], ")?"],
+-  "5effc6199cade99e": ["Связи с других компьютеров перестанут работать: ", ["machines"], "."]
++  "5effc6199cade99e": ["Связи с других компьютеров перестанут работать: ", ["machines"], "."],
++  "144c36399c2bc6d0": "Фильтр по окружению",
 +  "a65ad03dda72be9a": "Все",
 +  "255cee0e782b345c": "Новый тред в…"
  }
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index 1262cce2a..175d38d04 100644
+index 567a6dec5..4f097b35f 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
-@@ -23604,5 +23604,8 @@
-   "db7510b9fd01d062": "Åsidosättningar",
-   "4b0d04596075e4c8": "Alla repon använder standardkontot. Lägg till en åsidosättning för att använda en annan inloggning för en ägare eller ett repo.",
-   "1c62629150f90c20": "Alla repon som ägaren har",
--  "d474542c17ada902": "Lägg till åsidosättning"
-+  "d474542c17ada902": "Lägg till åsidosättning",
-+"144c36399c2bc6d0": "Filtrera efter miljö",
+@@ -12879,5 +12879,8 @@
+   "bb1270b2126e33f3": ["På ", ["count"], " miljöer"],
+   "7411bdeb7cecff5d": ["Logga ut alla andra klienter på ", ["environment"], "?"],
+   "a3ba97233cdeb61c": ["Logga ut alla andra klienter på ", ["count"], " miljöer?"],
+-  "5effc6199cade99e": ["Länkar från andra datorer slutar fungera: ", ["machines"], "."]
++  "5effc6199cade99e": ["Länkar från andra datorer slutar fungera: ", ["machines"], "."],
++  "144c36399c2bc6d0": "Filtrera efter miljö",
 +  "a65ad03dda72be9a": "Alla",
 +  "255cee0e782b345c": "Ny tråd i…"
  }
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index 0894dbe5e..6e4c7630e 100644
+index 49e2ffd2b..4d24a97a9 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
-@@ -22128,5 +22128,8 @@
-   "db7510b9fd01d062": "覆盖",
-   "4b0d04596075e4c8": "所有仓库都使用默认账户。添加覆盖即可为某个所有者或仓库使用其他登录账户。",
-   "1c62629150f90c20": "此所有者的所有仓库",
--  "d474542c17ada902": "添加覆盖"
-+  "d474542c17ada902": "添加覆盖",
-+"144c36399c2bc6d0": "按环境筛选",
+@@ -12166,5 +12166,8 @@
+   "bb1270b2126e33f3": ["在 ", ["count"], " 个环境上"],
+   "7411bdeb7cecff5d": ["退出 ", ["environment"], " 上的其他所有客户端？"],
+   "a3ba97233cdeb61c": ["退出 ", ["count"], " 个环境上的其他所有客户端？"],
+-  "5effc6199cade99e": ["来自其他机器的关联将失效：", ["machines"], "。"]
++  "5effc6199cade99e": ["来自其他机器的关联将失效：", ["machines"], "。"],
++  "144c36399c2bc6d0": "按环境筛选",
 +  "a65ad03dda72be9a": "全部",
 +  "255cee0e782b345c": "新建会话于…"
  }
 diff --git a/apps/web/src/uiStateStore.test.ts b/apps/web/src/uiStateStore.test.ts
-index fe580b305..765b68e66 100644
+index f33341c06..19a4f8227 100644
 --- a/apps/web/src/uiStateStore.test.ts
 +++ b/apps/web/src/uiStateStore.test.ts
 @@ -18,6 +18,8 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
@@ -1156,7 +1164,7 @@ index fe580b305..765b68e66 100644
        pullRequestMergeMethod: "merge",
      });
    });
-@@ -194,6 +198,8 @@ describe("uiStateStore persistence", () => {
+@@ -218,6 +222,8 @@ describe("uiStateStore persistence", () => {
        sidebarProjectScopeKeys: [],
        sidebarProjectScopeKey: null,
        sidebarExcludedEnvironmentIds: ["studio"],
@@ -1166,10 +1174,10 @@ index fe580b305..765b68e66 100644
      });
      expect(parsePersistedState(persisted)).toEqual({
 diff --git a/apps/web/src/uiStateStore.ts b/apps/web/src/uiStateStore.ts
-index 3c52d92ed..53c300f52 100644
+index e7441c22a..528b7f3a6 100644
 --- a/apps/web/src/uiStateStore.ts
 +++ b/apps/web/src/uiStateStore.ts
-@@ -30,6 +30,8 @@ export interface PersistedUiState {
+@@ -32,6 +32,8 @@ export interface PersistedUiState {
    sidebarProjectScopeKey?: string | null;
    sidebarProjectScopeKeys?: string[];
    sidebarExcludedEnvironmentIds?: string[];
@@ -1178,7 +1186,7 @@ index 3c52d92ed..53c300f52 100644
    pullRequestMergeMethod?: string;
  }
  
-@@ -38,6 +40,8 @@ export interface UiProjectState {
+@@ -40,6 +42,8 @@ export interface UiProjectState {
    projectOrder: string[];
    sidebarProjectScopeKeys: string[];
    sidebarExcludedEnvironmentIds: EnvironmentId[];
@@ -1187,7 +1195,7 @@ index 3c52d92ed..53c300f52 100644
  }
  
  export interface UiThreadState {
-@@ -60,6 +64,8 @@ const initialState: UiState = {
+@@ -62,6 +66,8 @@ const initialState: UiState = {
    projectOrder: [],
    sidebarProjectScopeKeys: [],
    sidebarExcludedEnvironmentIds: [],
@@ -1196,7 +1204,7 @@ index 3c52d92ed..53c300f52 100644
    threadLastVisitedAtById: {},
    defaultAdvertisedEndpointKey: null,
    pullRequestMergeMethod: "merge",
-@@ -151,6 +157,8 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
+@@ -153,6 +159,8 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
      sidebarProjectScopeKeys: sanitizeStringArray(
        parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
      ),
@@ -1205,7 +1213,7 @@ index 3c52d92ed..53c300f52 100644
      pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
        ? parsed.pullRequestMergeMethod
        : initialState.pullRequestMergeMethod,
-@@ -206,6 +214,8 @@ export function persistState(state: UiState): boolean {
+@@ -228,6 +236,8 @@ export function persistState(state: UiState): boolean {
            state.sidebarProjectScopeKeys.length === 1
              ? (state.sidebarProjectScopeKeys[0] ?? null)
              : null,
@@ -1214,7 +1222,7 @@ index 3c52d92ed..53c300f52 100644
          pullRequestMergeMethod: state.pullRequestMergeMethod,
        } satisfies PersistedUiState),
      );
-@@ -292,6 +302,24 @@ function setSidebarProjectScopeKeys(state: UiState, projectKeys: readonly string
+@@ -314,6 +324,24 @@ function setSidebarProjectScopeKeys(state: UiState, projectKeys: readonly string
    };
  }
  
@@ -1239,7 +1247,7 @@ index 3c52d92ed..53c300f52 100644
  function setPullRequestMergeMethod(state: UiState, method: PullRequestMergeMethod): UiState {
    return state.pullRequestMergeMethod === method
      ? state
-@@ -370,6 +398,8 @@ interface UiStateStore extends UiState {
+@@ -392,6 +420,8 @@ interface UiStateStore extends UiState {
    markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
    setDefaultAdvertisedEndpointKey: (key: string | null) => void;
    setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
@@ -1248,7 +1256,7 @@ index 3c52d92ed..53c300f52 100644
    setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
    setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
    reorderProjects: (groups: readonly ProjectOrderGroup[], from: number, to: number) => void;
-@@ -426,6 +456,10 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
+@@ -448,6 +478,10 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
      set((state) => setDefaultAdvertisedEndpointKey(state, key)),
    setSidebarProjectScopeKeys: (projectKeys) =>
      set((state) => setSidebarProjectScopeKeys(state, projectKeys)),

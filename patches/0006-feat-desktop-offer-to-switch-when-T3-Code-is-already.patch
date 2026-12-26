@@ -21,7 +21,7 @@ where taskkill without /F asks it to close.
  create mode 100644 apps/desktop/src/app/DesktopSharedDataSwitch.ts
 
 diff --git a/apps/desktop/src/app/DesktopClerk.ts b/apps/desktop/src/app/DesktopClerk.ts
-index 32d27a2e2..4828d254c 100644
+index 259a3d87b..445b2b6a4 100644
 --- a/apps/desktop/src/app/DesktopClerk.ts
 +++ b/apps/desktop/src/app/DesktopClerk.ts
 @@ -25,6 +25,7 @@ import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/rela

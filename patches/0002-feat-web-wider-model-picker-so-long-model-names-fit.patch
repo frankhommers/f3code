@@ -10,10 +10,10 @@ window on small screens.
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/apps/web/src/components/chat/ModelPickerContent.tsx b/apps/web/src/components/chat/ModelPickerContent.tsx
-index 47709ea80..7d750aaee 100644
+index 7fce66c2c..e1cc5acad 100644
 --- a/apps/web/src/components/chat/ModelPickerContent.tsx
 +++ b/apps/web/src/components/chat/ModelPickerContent.tsx
-@@ -977,7 +977,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
+@@ -978,7 +978,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
        <div
          ref={pickerContentRef}
          className={cn(

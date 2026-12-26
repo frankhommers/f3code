@@ -18,10 +18,10 @@ lock with T3 Code and the two never run at once.
  7 files changed, 60 insertions(+), 44 deletions(-)
 
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index d063189f9..9c14149e8 100644
+index 468e9e0b2..84bf85707 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
-@@ -45,5 +45,5 @@
+@@ -44,5 +44,5 @@
      "tailwindcss": "^4.0.0",
      "vite-plus": "catalog:"
    },
@@ -29,10 +29,10 @@ index d063189f9..9c14149e8 100644
 +  "productName": "F3 Code"
  }
 diff --git a/apps/desktop/src/app/DesktopAppIdentity.test.ts b/apps/desktop/src/app/DesktopAppIdentity.test.ts
-index f408598e9..53f0e0cab 100644
+index 747f13ab5..2399f0493 100644
 --- a/apps/desktop/src/app/DesktopAppIdentity.test.ts
 +++ b/apps/desktop/src/app/DesktopAppIdentity.test.ts
-@@ -176,9 +176,12 @@ describe("DesktopAppIdentity", () => {
+@@ -173,9 +173,12 @@ describe("DesktopAppIdentity", () => {
  
            const runtimeName = calls.setName[0];
            assert.isDefined(runtimeName);
@@ -48,7 +48,7 @@ index f408598e9..53f0e0cab 100644
          { calls, environment },
        );
 diff --git a/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts b/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
-index 84b12bd1e..45505c6a5 100644
+index 184d831a0..68a66d6a7 100644
 --- a/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
 +++ b/apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
 @@ -3,12 +3,19 @@ import * as NodePath from "node:path";
@@ -72,7 +72,7 @@ index 84b12bd1e..45505c6a5 100644
  
    it("reads the persisted linux password-store preference before Electron is ready", () => {
 diff --git a/apps/desktop/src/app/DesktopEarlyElectronStartup.ts b/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
-index 33977d9aa..793a25520 100644
+index d81ef2eb1..d765539b4 100644
 --- a/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
 +++ b/apps/desktop/src/app/DesktopEarlyElectronStartup.ts
 @@ -31,7 +31,7 @@ export interface EarlyLinuxElectronOptions {
@@ -85,7 +85,7 @@ index 33977d9aa..793a25520 100644
  const trimNonEmpty = (value: string | undefined): string | null => {
    const trimmed = value?.trim();
 diff --git a/apps/desktop/src/app/DesktopEnvironment.ts b/apps/desktop/src/app/DesktopEnvironment.ts
-index abe35a249..96d34f907 100644
+index 97b8ff4e3..dd0f313ff 100644
 --- a/apps/desktop/src/app/DesktopEnvironment.ts
 +++ b/apps/desktop/src/app/DesktopEnvironment.ts
 @@ -89,7 +89,7 @@ export class DesktopEnvironment extends Context.Service<
@@ -118,7 +118,7 @@ index abe35a249..96d34f907 100644
      linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
      linuxApplicationsDir,
 diff --git a/scripts/build-desktop-artifact.test.ts b/scripts/build-desktop-artifact.test.ts
-index a0587b636..ccdc62384 100644
+index f87b16daf..5dbf47226 100644
 --- a/scripts/build-desktop-artifact.test.ts
 +++ b/scripts/build-desktop-artifact.test.ts
 @@ -365,6 +365,31 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
@@ -153,7 +153,7 @@ index a0587b636..ccdc62384 100644
    it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
      Effect.gen(function* () {
        const fuses = (platform: "mac" | "linux" | "win", target: string, signed: boolean) =>
-@@ -897,7 +922,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+@@ -927,7 +952,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
      });
  
      assert.deepStrictEqual(configuration, {
@@ -162,7 +162,7 @@ index a0587b636..ccdc62384 100644
        teamId: "ABC1234567",
        rpDomains: ["example.clerk.accounts.dev"],
        provisioningProfilePath: "/tmp/t3code.provisionprofile",
-@@ -920,7 +945,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+@@ -950,7 +975,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
        "clerk.example.com",
        "example.clerk.accounts.dev",
      ]);
@@ -172,11 +172,11 @@ index a0587b636..ccdc62384 100644
      assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
      assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index c2668e68d..255ada2d1 100644
+index 877ff7f5f..ffe339696 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
-@@ -65,7 +65,7 @@ import { Command, Flag } from "effect/cli";
- import { ChildProcess, ChildProcessSpawner } from "effect/process";
+@@ -67,7 +67,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
+ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
  
  const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 -const DESKTOP_APP_ID = "com.t3tools.t3code";
@@ -184,7 +184,7 @@ index c2668e68d..255ada2d1 100644
  const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
  
  const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
-@@ -2901,10 +2901,8 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+@@ -2937,10 +2937,8 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
    return `${trimmed.slice(0, versionSeparator)}/${trimmed.slice(versionSeparator + 1)}`;
  }
  
@@ -197,7 +197,7 @@ index c2668e68d..255ada2d1 100644
  }
  
  export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
-@@ -2928,7 +2926,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -2964,7 +2962,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
      afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
      appId: DESKTOP_APP_ID,
      productName: resolveDesktopProductName(version),
@@ -206,7 +206,7 @@ index c2668e68d..255ada2d1 100644
      electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
      // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
      // binary as Node, and that mode still accepts inspector flags.
-@@ -3073,12 +3071,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3109,12 +3107,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
      const repoRoot = yield* RepoRoot;
      buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
      buildConfig.linux = {
@@ -223,7 +223,7 @@ index c2668e68d..255ada2d1 100644
        protocols: [
          {
            name: "T3 Code",
-@@ -3088,7 +3087,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3124,7 +3123,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
        desktop: {
          entry: {
            // Match Electron's WM_CLASS from setDesktopName so docks use this launcher.
@@ -232,7 +232,7 @@ index c2668e68d..255ada2d1 100644
          },
        },
      };
-@@ -3099,27 +3098,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3135,27 +3134,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
            updateChannel === "nightly" ? "T3-Code-Nightly-${arch}.${ext}" : "T3-Code-${arch}.${ext}",
        };
      }
@@ -260,7 +260,7 @@ index c2668e68d..255ada2d1 100644
    }
  
    if (platform === "win") {
-@@ -4195,7 +4173,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4243,7 +4221,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
        ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
        : undefined;
    const stagePackageJson: StagePackageJson = {
@@ -270,7 +270,7 @@ index c2668e68d..255ada2d1 100644
      version: appVersion,
      buildVersion: appVersion,
      t3codeCommitHash: commitHash,
-@@ -4204,10 +4183,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4252,10 +4231,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
      private: true,
      packageManager: rootPackageJson.packageManager,
      description:

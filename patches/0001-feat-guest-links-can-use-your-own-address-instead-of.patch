@@ -19,10 +19,10 @@ signing in to T3 Connect. Empty keeps the T3 Connect hostname.
  7 files changed, 171 insertions(+), 10 deletions(-)
 
 diff --git a/apps/server/src/guest/GuestShareService.test.ts b/apps/server/src/guest/GuestShareService.test.ts
-index e5b999e0e..3814c84e6 100644
+index 0bc716a55..1540e60f0 100644
 --- a/apps/server/src/guest/GuestShareService.test.ts
 +++ b/apps/server/src/guest/GuestShareService.test.ts
-@@ -156,7 +156,14 @@ const layerTest = makeLayerTest();
+@@ -153,7 +153,14 @@ const layerTest = makeLayerTest();
  
  const threadId = ThreadId.make("thread:guest-share-service");
  
@@ -38,7 +38,7 @@ index e5b999e0e..3814c84e6 100644
    const orchestrator = yield* Orchestrator.OrchestratorV2;
    yield* orchestrator.dispatch({
      type: "thread.create",
-@@ -174,7 +181,7 @@ const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
+@@ -171,7 +178,7 @@ const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
    });
    const guestShares = yield* GuestShareService.GuestShareService;
    const { url } = yield* guestShares.create({ threadId });
@@ -47,7 +47,7 @@ index e5b999e0e..3814c84e6 100644
    const credential = url.slice(url.indexOf("#") + 1);
    return { orchestrator, guestShares, credential };
  });
-@@ -472,6 +479,27 @@ it.effect(
+@@ -469,6 +476,27 @@ it.effect(
      }).pipe(Effect.provide(layerTest)),
  );
  
@@ -76,18 +76,18 @@ index e5b999e0e..3814c84e6 100644
    Effect.gen(function* () {
      const { guestShares, credential } = yield* shareThread;
 diff --git a/apps/server/src/guest/GuestShareService.ts b/apps/server/src/guest/GuestShareService.ts
-index abe98e30f..665187bec 100644
+index 65e95b090..6cbd6d650 100644
 --- a/apps/server/src/guest/GuestShareService.ts
 +++ b/apps/server/src/guest/GuestShareService.ts
-@@ -18,6 +18,7 @@ import {
-   type OrchestrationV2ThreadHistoryPage,
-   type OrchestrationV2ThreadStreamItem,
-   type OrchestrationV2TurnItem,
-+  parseGuestLinkHost,
-   ThreadId,
-   TurnItemId,
- } from "@t3tools/contracts";
-@@ -338,6 +339,15 @@ const make = Effect.gen(function* () {
+@@ -24,6 +24,7 @@ import type {
+   OrchestrationV2ThreadStreamItem,
+   OrchestrationV2TurnItem,
+ } from "@t3tools/contracts/orchestrationV2";
++import { parseGuestLinkHost } from "@t3tools/contracts/settings";
+ import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+ import * as Context from "effect/Context";
+ import * as SecureRandom from "effect/crypto/SecureRandom";
+@@ -345,6 +346,15 @@ const make = Effect.gen(function* () {
        }),
      );
    });
@@ -103,7 +103,7 @@ index abe98e30f..665187bec 100644
    // A beta: while it is off, no link opens and every guest request is refused.
    const sharingEnabled = serverSettings.getSettings.pipe(
      Effect.map((settings) => settings.guestSharingEnabled),
-@@ -362,7 +372,7 @@ const make = Effect.gen(function* () {
+@@ -369,7 +379,7 @@ const make = Effect.gen(function* () {
        Effect.orDie,
      );
  
@@ -112,7 +112,7 @@ index abe98e30f..665187bec 100644
    const authorize = Effect.fn("GuestShareService.authorize")(function* (
      token: string,
      kind: "invite" | "session",
-@@ -384,7 +394,7 @@ const make = Effect.gen(function* () {
+@@ -391,7 +401,7 @@ const make = Effect.gen(function* () {
        thread.deletedAt !== null ||
        DateTime.toEpochMillis(now) >= Date.parse(share.expiresAt) ||
        (kind === "session" && share.guestName === null) ||
@@ -121,7 +121,7 @@ index abe98e30f..665187bec 100644
      ) {
        return yield* inactive;
      }
-@@ -395,7 +405,7 @@ const make = Effect.gen(function* () {
+@@ -402,7 +412,7 @@ const make = Effect.gen(function* () {
      if (!(yield* sharingEnabled)) {
        return yield* new GuestShareCreateError({ reason: "disabled" });
      }
@@ -130,7 +130,7 @@ index abe98e30f..665187bec 100644
      if (host === null) {
        return yield* new GuestShareCreateError({ reason: "connect_unavailable" });
      }
-@@ -718,7 +728,7 @@ const make = Effect.gen(function* () {
+@@ -725,7 +735,7 @@ const make = Effect.gen(function* () {
        // keeps the guest in. Turning the beta off closes it the same way. Closing and expiry end
        // it above, with `ended`.
        Stream.interruptWhen(
@@ -140,28 +140,28 @@ index abe98e30f..665187bec 100644
              schedule: Schedule.spaced(ACCESS_RECHECK_INTERVAL),
              until: ([host, enabled]) => host !== share.host || !enabled,
 diff --git a/apps/web/src/components/settings/LabsSettingsPanel.tsx b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-index 1cb8ae867..d6805f3ba 100644
+index 5f0f1b5f3..491cd762b 100644
 --- a/apps/web/src/components/settings/LabsSettingsPanel.tsx
 +++ b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-@@ -10,7 +10,9 @@ import { useState } from "react";
+@@ -7,7 +7,9 @@ import { Link } from "@tanstack/react-router";
+ import { TriangleAlertIcon, XIcon } from "lucide-react";
  import {
-   AgentFeedbackMode,
    DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
 +  GUEST_LINK_HOST_MAX_LENGTH,
    MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
 +  parseGuestLinkHost,
- } from "@t3tools/contracts";
+ } from "@t3tools/contracts/settings";
  import { T, useGT, useMessages } from "gt-react";
  
-@@ -22,6 +24,7 @@ import {
- } from "~/hooks/useSettings";
+@@ -22,6 +24,7 @@ import { isMacPlatform } from "~/lib/utils";
  import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
+ import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
  import { Button } from "../ui/button";
 +import { DraftInput } from "../ui/draft-input";
- import { toastManager } from "../ui/toast";
  import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
- import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-@@ -126,6 +129,7 @@ function LabsSettings() {
+ import { Switch } from "../ui/switch";
+ import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
+@@ -56,6 +59,7 @@ export function LabsSettingsPanel() {
          {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
          {/* Clerk is only mounted when this build has T3 Connect. */}
          {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
@@ -259,10 +259,10 @@ index 1cb8ae867..d6805f3ba 100644
    const searchableSetting = useSearchableSetting();
    const settings = useScopedSettings();
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index d016f0298..2d7fbfe9a 100644
+index a00f440cc..7e2584caf 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -648,6 +648,13 @@ const SETTINGS_SEARCH_ITEMS = [
+@@ -647,6 +647,13 @@ const SETTINGS_SEARCH_ITEMS = [
      scope: "environment-defaults",
      searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
    },
@@ -332,10 +332,10 @@ index d5b7f2996..bb6fada9c 100644
    it("stores a provider environment secret reference in a layout older builds still decode", () => {
      const providerInstances = (secret: unknown) => ({
 diff --git a/packages/contracts/src/settings.ts b/packages/contracts/src/settings.ts
-index f44d54b95..f254c6824 100644
+index b71087de5..29eea7fa8 100644
 --- a/packages/contracts/src/settings.ts
 +++ b/packages/contracts/src/settings.ts
-@@ -361,6 +361,25 @@ export const BrowserCustomSearchUrl = Schema.String.check(
+@@ -360,6 +360,25 @@ export const BrowserCustomSearchUrl = Schema.String.check(
    Schema.isMaxLength(BROWSER_CUSTOM_SEARCH_URL_MAX_LENGTH),
  );
  
@@ -361,7 +361,7 @@ index f44d54b95..f254c6824 100644
  export const LoadBalancingWeights = Schema.Record(
    TrimmedNonEmptyString,
    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
-@@ -1603,6 +1622,12 @@ export const ServerSettings = Schema.Struct({
+@@ -1672,6 +1691,12 @@ export const ServerSettings = Schema.Struct({
    hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
    /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
    guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -374,7 +374,7 @@ index f44d54b95..f254c6824 100644
    /**
     * Beta: thread groups, for this machine's threads on every client and for its agents. Off hides
     * groups and refuses agent edits; threads keep their group.
-@@ -2386,6 +2411,7 @@ export const ServerSettingsPatch = Schema.Struct({
+@@ -2457,6 +2482,7 @@ export const ServerSettingsPatch = Schema.Struct({
    hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
    hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
    guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
